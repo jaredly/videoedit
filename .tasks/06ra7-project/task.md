@@ -1,0 +1,1 @@
+I want a very simple video editor, that can take an mp4 or a mov, allow me to scrub through, split into sections, delete certain sections, and set the speed on some sections (e.g. 2x or 4x speed), and then export as a new video file. I'm thinking maybe web tech frontend, ffmpeg backend? so like an electron app or similar, or tauri for the small bundle size.
