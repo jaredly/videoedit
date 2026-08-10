@@ -1,7 +1,13 @@
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { Clip, ExportProgress, MediaDescriptor } from "../domain/types";
+import type {
+  Clip,
+  ExportProgress,
+  LoadedProject,
+  MediaDescriptor,
+  ProjectInfo,
+} from "../domain/types";
 import { EXPORT_PROGRESS_EVENT, PREVIEW_PROGRESS_EVENT } from "./events";
 
 export type PreviewPreparation = {
@@ -13,6 +19,8 @@ export type ExportStarted = { exportId: string };
 
 export interface MediaClient {
   openMedia(): Promise<MediaDescriptor | null>;
+  openProject(): Promise<LoadedProject | null>;
+  saveProject(mediaId: string, clips: Clip[]): Promise<ProjectInfo | null>;
   preparePreview(mediaId: string): Promise<PreviewPreparation>;
   chooseExportPath(mediaId: string): Promise<string | null>;
   startExport(mediaId: string, clips: Clip[], destination: string): Promise<ExportStarted>;
@@ -31,6 +39,14 @@ export const nativeMediaClient: MediaClient = {
   async openMedia() {
     requireTauri();
     return invoke<MediaDescriptor | null>("open_media");
+  },
+  async openProject() {
+    requireTauri();
+    return invoke<LoadedProject | null>("open_project");
+  },
+  async saveProject(mediaId, clips) {
+    requireTauri();
+    return invoke<ProjectInfo | null>("save_project", { mediaId, clips });
   },
   async preparePreview(mediaId) {
     requireTauri();
@@ -68,17 +84,33 @@ export const nativeMediaClient: MediaClient = {
 export function mediaClientForEnvironment(): MediaClient {
   if (isTauri() || !new URLSearchParams(window.location.search).has("demo")) return nativeMediaClient;
   const exportListeners = new Set<(event: ExportProgress) => void>();
+  let mediaSequence = 0;
+  let savedProject: { project: ProjectInfo; clips: Clip[] } | null = null;
+  const demoMedia = (): MediaDescriptor => ({
+    mediaId: `demo-media-${++mediaSequence}`,
+    name: "color-bars.mp4",
+    previewPath: "/src-tauri/tests/fixtures/color-bars.mp4",
+    durationUs: 4_000_000,
+    width: 320,
+    height: 180,
+    hasAudio: false,
+  });
   return {
     async openMedia() {
+      return demoMedia();
+    },
+    async openProject() {
+      if (!savedProject) return null;
       return {
-        mediaId: "demo-media",
-        name: "color-bars.mp4",
-        previewPath: "/src-tauri/tests/fixtures/color-bars.mp4",
-        durationUs: 4_000_000,
-        width: 320,
-        height: 180,
-        hasAudio: false,
+        media: demoMedia(),
+        project: savedProject.project,
+        clips: savedProject.clips.map((clip) => ({ ...clip })),
       };
+    },
+    async saveProject(_mediaId, clips) {
+      const project = { name: "color-bars.videoedit", path: "/tmp/color-bars.videoedit" };
+      savedProject = { project, clips: clips.map((clip) => ({ ...clip })) };
+      return project;
     },
     async preparePreview() {
       return { exportId: null, previewPath: "/src-tauri/tests/fixtures/color-bars.mp4" };

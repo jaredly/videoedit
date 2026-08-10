@@ -22,6 +22,26 @@ export function createInitialState(
   };
 }
 
+export function createRestoredState(sourceDurationUs: number, clips: Clip[]): EditState {
+  const restored: EditState = {
+    sourceDurationUs,
+    clips: clips.map((clip) => ({ ...clip })),
+    selectedClipId: clips[0]?.id ?? null,
+  };
+  const errors = validateEditState(restored);
+  if (errors.length > 0) throw new Error(`The project edit state is invalid: ${errors.join(" ")}`);
+  return restored;
+}
+
+export function persistentClipSnapshot(clips: Clip[]): string {
+  return JSON.stringify(clips.map(({ id, sourceStartUs, sourceEndUs, speed }) => ({
+    id,
+    sourceStartUs,
+    sourceEndUs,
+    speed,
+  })));
+}
+
 export function validateEditState(state: EditState): string[] {
   const errors: string[] = [];
   if (!Number.isSafeInteger(state.sourceDurationUs) || state.sourceDurationUs <= 0) {

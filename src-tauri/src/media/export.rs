@@ -322,6 +322,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn avfoundation_export_pipeline_handles_video_audio_and_cancellation() {
+        let _native_test = crate::media::NATIVE_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/color-bars.mp4");
         assert!(
             fixture.exists(),

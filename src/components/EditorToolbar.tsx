@@ -1,35 +1,77 @@
-import { FolderOpen, Redo2, Save, Undo2 } from "lucide-react";
+import {
+  Download,
+  FileVideo,
+  FolderOpen,
+  LoaderCircle,
+  Redo2,
+  Save,
+  Undo2,
+} from "lucide-react";
 
 type Props = {
-  fileName?: string;
+  sourceName?: string;
+  projectName?: string;
+  dirty: boolean;
   loading: boolean;
+  saving: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  canSave: boolean;
   canExport: boolean;
-  onOpen: () => void;
+  onOpenVideo: () => void;
+  onOpenProject: () => void;
+  onSave: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onExport: () => void;
 };
 
 export function EditorToolbar(props: Props) {
+  const title = props.projectName
+    ? `${props.projectName}${props.dirty ? " *" : ""} / ${props.sourceName ?? "Unknown source"}`
+    : `${props.sourceName ?? "No video open"}${props.dirty ? " *" : ""}`;
+  const busy = props.loading || props.saving;
   return (
     <header className="app-bar">
       <div className="brand-mark" aria-hidden="true"><span /></div>
       <strong className="brand-name">VideoEdit</strong>
       <div className="toolbar-divider" />
-      <button className="toolbar-button with-label" onClick={props.onOpen} disabled={props.loading} title="Open video">
-        <FolderOpen size={17} /> <span>{props.loading ? "Opening" : "Open"}</span>
+      <button
+        className="toolbar-button with-label"
+        onClick={props.onOpenVideo}
+        disabled={busy}
+        title="Open video"
+      >
+        <FileVideo size={17} /> <span>{props.loading ? "Opening" : "Open"}</span>
       </button>
+      <button
+        className="toolbar-button"
+        onClick={props.onOpenProject}
+        disabled={busy}
+        title="Open project"
+        aria-label="Open project"
+      >
+        <FolderOpen size={17} />
+      </button>
+      <button
+        className="toolbar-button"
+        onClick={props.onSave}
+        disabled={!props.canSave || busy}
+        title={props.saving ? "Saving project" : "Save project"}
+        aria-label="Save project"
+      >
+        {props.saving ? <LoaderCircle className="spin" size={17} /> : <Save size={17} />}
+      </button>
+      <div className="toolbar-divider" />
       <button className="toolbar-button" onClick={props.onUndo} disabled={!props.canUndo} title="Undo" aria-label="Undo">
         <Undo2 size={17} />
       </button>
       <button className="toolbar-button" onClick={props.onRedo} disabled={!props.canRedo} title="Redo" aria-label="Redo">
         <Redo2 size={17} />
       </button>
-      <div className="file-title" title={props.fileName}>{props.fileName ?? "No video open"}</div>
+      <div className="file-title" title={title}>{title}</div>
       <button className="primary-button" onClick={props.onExport} disabled={!props.canExport}>
-        <Save size={17} /> <span>Export</span>
+        <Download size={17} /> <span>Export</span>
       </button>
     </header>
   );

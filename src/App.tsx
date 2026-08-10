@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Clapperboard, FolderOpen } from "lucide-react";
-import { hasEdits, selectedClip } from "./domain/clips";
+import { hasEdits, persistentClipSnapshot, selectedClip } from "./domain/clips";
 import { outputToSource } from "./domain/time";
 import { EditToolbar } from "./components/EditToolbar";
 import { ClipSpeedDialog } from "./components/ClipSpeedDialog";
 import { EditorToolbar } from "./components/EditorToolbar";
 import { ExportDialog } from "./components/ExportDialog";
+import { ProjectErrorDialog } from "./components/ProjectErrorDialog";
 import { Timeline } from "./components/Timeline";
+import { MAX_TIMELINE_ZOOM, MIN_TIMELINE_ZOOM } from "./components/timelineGeometry";
 import { TransportControls } from "./components/TransportControls";
 import { VideoPreview } from "./components/VideoPreview";
 import { useEditedPlayback } from "./hooks/useEditedPlayback";
@@ -17,10 +19,11 @@ import { defaultMediaClient, type MediaClient } from "./media/client";
 
 export default function App({ client = defaultMediaClient }: { client?: MediaClient }) {
   const session = useMediaSession(client);
-  const editor = useEditorState(session.media?.durationUs ?? null);
+  const editor = useEditorState();
   const videoRef = useRef<HTMLVideoElement>(null);
-  const playback = useEditedPlayback(videoRef, editor.state?.clips ?? []);
+  const playback = useEditedPlayback(videoRef, editor.state?.clips ?? [], session.media?.mediaId ?? null);
   const exporting = useExport(client);
+  const [timelineZoom, setTimelineZoom] = useState(MIN_TIMELINE_ZOOM);
   const [speedDialogClipId, setSpeedDialogClipId] = useState<string | null>(null);
   const speedDialogTrigger = useRef<HTMLButtonElement | null>(null);
   const selected = editor.state ? selectedClip(editor.state) : null;
@@ -32,10 +35,46 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
     mappedPlayhead.sourceTimeUs > selected.sourceStartUs &&
     mappedPlayhead.sourceTimeUs < selected.sourceEndUs,
   );
+  const dirty = Boolean(editor.state && (
+    session.savedClipSnapshot === null
+      ? hasEdits(editor.state)
+      : persistentClipSnapshot(editor.state.clips) !== session.savedClipSnapshot
+  ));
 
-  const open = useCallback(async () => {
-    if (editor.state && hasEdits(editor.state) && !window.confirm("Discard the current edits and open another video?")) return;
-    await session.open();
+  const updateTimelineZoom = useCallback((requestedZoom: number) => {
+    setTimelineZoom((current) => {
+      if (!Number.isFinite(requestedZoom)) return current;
+      return Math.max(MIN_TIMELINE_ZOOM, Math.min(MAX_TIMELINE_ZOOM, Math.round(requestedZoom)));
+    });
+  }, []);
+
+  const confirmReplacement = useCallback(() => (
+    !dirty || window.confirm("Discard unsaved changes and open another file?")
+  ), [dirty]);
+
+  const openVideo = useCallback(async () => {
+    if (!confirmReplacement()) return;
+    const media = await session.chooseMedia();
+    if (!media) return;
+    editor.start(media.mediaId, media.durationUs);
+    session.installMedia(media);
+  }, [confirmReplacement, editor, session]);
+
+  const openProject = useCallback(async () => {
+    if (!confirmReplacement()) return;
+    const loaded = await session.chooseProject();
+    if (!loaded) return;
+    try {
+      editor.restore(loaded.media.mediaId, loaded.media.durationUs, loaded.clips);
+      session.installProject(loaded);
+    } catch (error) {
+      session.reportError(error);
+    }
+  }, [confirmReplacement, editor, session]);
+
+  const saveProject = useCallback(async () => {
+    if (!editor.state) return;
+    await session.saveProject(editor.state.clips);
   }, [editor.state, session]);
 
   const split = useCallback(() => {
@@ -64,9 +103,12 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (speedDialogClipId) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.matches("input, textarea, select, [contenteditable='true']")) return;
-      if (event.code === "Space") {
+      const target = event.target;
+      if (target instanceof Element && target.matches("input, textarea, select, [contenteditable='true']")) return;
+      if (event.metaKey && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void saveProject();
+      } else if (event.code === "Space") {
         event.preventDefault();
         void playback.toggle();
       } else if (event.key.toLowerCase() === "s" && !event.metaKey) {
@@ -82,11 +124,15 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editor, playback, speedDialogClipId, split]);
+  }, [editor, playback, saveProject, speedDialogClipId, split]);
 
   useEffect(() => {
     if (speedDialogClipId && !speedDialogClip) dismissSpeedDialog();
   }, [dismissSpeedDialog, speedDialogClip, speedDialogClipId]);
+
+  useEffect(() => {
+    setTimelineZoom(MIN_TIMELINE_ZOOM);
+  }, [session.media?.mediaId]);
 
   const sourceSummary = useMemo(() => {
     if (!session.media) return null;
@@ -96,12 +142,18 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
   return (
     <main className="app-shell">
       <EditorToolbar
-        fileName={session.media?.name}
+        sourceName={session.media?.name}
+        projectName={session.project?.name}
+        dirty={dirty}
         loading={session.loading}
+        saving={session.saving}
         canUndo={editor.canUndo}
         canRedo={editor.canRedo}
+        canSave={Boolean(session.media && editor.state)}
         canExport={Boolean(session.media && editor.state?.clips.length && exporting.status !== "exporting")}
-        onOpen={() => void open()}
+        onOpenVideo={() => void openVideo()}
+        onOpenProject={() => void openProject()}
+        onSave={() => void saveProject()}
         onUndo={editor.undo}
         onRedo={editor.redo}
         onExport={() => { if (session.media && editor.state) void exporting.start(session.media.mediaId, editor.state.clips); }}
@@ -112,7 +164,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
           <div className="empty-icon"><Clapperboard size={34} /></div>
           <h1>No video open</h1>
           <p>{session.error ?? "Open an MP4 or MOV to begin."}</p>
-          <button className="primary-button large" onClick={() => void open()} disabled={session.loading}>
+          <button className="primary-button large" onClick={() => void openVideo()} disabled={session.loading || session.saving}>
             <FolderOpen size={18} /> {session.loading ? "Opening" : "Open video"}
           </button>
         </section>
@@ -143,13 +195,16 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
               canSplit={canSplit}
               canDelete={Boolean(selected)}
               speed={selected?.speed ?? null}
+              timelineZoom={timelineZoom}
               onSplit={split}
               onDelete={editor.remove}
               onSpeed={editor.setSpeed}
+              onTimelineZoom={updateTimelineZoom}
             />
             <Timeline
               state={editor.state}
               playheadUs={playback.playheadUs}
+              zoom={timelineZoom}
               onSeek={playback.seek}
               onSelect={editor.select}
               onEdit={editClipSpeed}
@@ -173,6 +228,9 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
           onApply={applyClipSpeed}
           onDismiss={dismissSpeedDialog}
         />
+      )}
+      {session.media && session.error && (
+        <ProjectErrorDialog message={session.error} onDismiss={session.dismissError} />
       )}
     </main>
   );

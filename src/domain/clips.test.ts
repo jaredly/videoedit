@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   MIN_CLIP_DURATION_US,
   createInitialState,
+  createRestoredState,
   deleteSelectedClip,
   hasEdits,
+  persistentClipSnapshot,
   setClipSpeed,
   setSelectedClipSpeed,
   splitClip,
@@ -38,6 +40,32 @@ describe("clip edits", () => {
     expect(deleted.clips).toEqual([]);
     expect(deleted.selectedClipId).toBeNull();
     expect(validateEditState(deleted)).toEqual([]);
+  });
+
+  it("restores project clips with deterministic selection and persistent snapshots", () => {
+    const clips = [
+      { id: "first", sourceStartUs: 0, sourceEndUs: 400_000, speed: 1.25 },
+      { id: "last", sourceStartUs: 600_000, sourceEndUs: 1_000_000, speed: 4 },
+    ];
+    const restored = createRestoredState(1_000_000, clips);
+    expect(restored).toEqual({
+      sourceDurationUs: 1_000_000,
+      clips,
+      selectedClipId: "first",
+    });
+    expect(restored.clips).not.toBe(clips);
+    expect(persistentClipSnapshot(restored.clips)).toBe(persistentClipSnapshot(clips));
+    expect(persistentClipSnapshot({ ...restored, selectedClipId: "last" }.clips))
+      .toBe(persistentClipSnapshot(restored.clips));
+
+    expect(createRestoredState(1_000_000, [])).toEqual({
+      sourceDurationUs: 1_000_000,
+      clips: [],
+      selectedClipId: null,
+    });
+    expect(() => createRestoredState(1_000_000, [
+      { id: "bad", sourceStartUs: 0, sourceEndUs: 20_000, speed: 1.234 },
+    ])).toThrow("project edit state is invalid");
   });
 
   it("applies custom rates to an explicit clip and reports edits", () => {

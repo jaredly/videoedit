@@ -23,6 +23,17 @@ export type MediaDescriptor = {
   hasAudio: boolean;
 };
 
+export type ProjectInfo = {
+  name: string;
+  path: string;
+};
+
+export type LoadedProject = {
+  media: MediaDescriptor;
+  project: ProjectInfo;
+  clips: Clip[];
+};
+
 export type ExportStatus = "idle" | "exporting" | "cancelled" | "failed" | "completed";
 
 export type ExportProgress = {

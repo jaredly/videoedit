@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import type { ExportProgress, MediaDescriptor } from "./domain/types";
+import type { ExportProgress, LoadedProject, MediaDescriptor, ProjectInfo } from "./domain/types";
 import type { MediaClient } from "./media/client";
 
 const media: MediaDescriptor = {
@@ -14,10 +14,26 @@ const media: MediaDescriptor = {
   hasAudio: true,
 };
 
+const project: ProjectInfo = {
+  name: "field-recording.videoedit",
+  path: "/tmp/field-recording.videoedit",
+};
+
+const loadedProject: LoadedProject = {
+  media: { ...media, mediaId: "project-media-1" },
+  project,
+  clips: [
+    { id: "saved-first", sourceStartUs: 0, sourceEndUs: 4_000_000, speed: 1 },
+    { id: "saved-last", sourceStartUs: 7_000_000, sourceEndUs: 12_000_000, speed: 1.25 },
+  ],
+};
+
 function mockClient(): MediaClient & { emitExport: (event: ExportProgress) => void } {
   let exportListener = (_event: ExportProgress) => undefined;
   return {
     openMedia: vi.fn().mockResolvedValue(media),
+    openProject: vi.fn().mockResolvedValue(loadedProject),
+    saveProject: vi.fn().mockResolvedValue(project),
     preparePreview: vi.fn().mockResolvedValue({ exportId: null, previewPath: "/tmp/proxy.mp4" }),
     chooseExportPath: vi.fn().mockResolvedValue("/tmp/field-recording-edited.mp4"),
     startExport: vi.fn().mockResolvedValue({ exportId: "export-1" }),
@@ -30,7 +46,49 @@ function mockClient(): MediaClient & { emitExport: (event: ExportProgress) => vo
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
 describe("App", () => {
+  it("controls timeline zoom independently and resets it for different media", async () => {
+    const client = mockClient();
+    const secondMedia = { ...media, mediaId: "media-2", name: "second-recording.mov" };
+    vi.mocked(client.openMedia)
+      .mockResolvedValueOnce(media)
+      .mockResolvedValueOnce(secondMedia);
+    render(<App client={client} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open video" }));
+    await screen.findByText("field-recording.mov");
+    await screen.findByText("1920 x 1080 | Audio");
+
+    const range = screen.getByRole("slider", { name: "Timeline zoom" });
+    const zoomOut = screen.getByRole("button", { name: "Zoom timeline out" });
+    const zoomIn = screen.getByRole("button", { name: "Zoom timeline in" });
+    expect(range).toHaveValue("1");
+    expect(screen.getByLabelText("Timeline zoom value")).toHaveTextContent("1x");
+    expect(zoomOut).toBeDisabled();
+
+    fireEvent.click(zoomIn);
+    expect(range).toHaveValue("2");
+    expect(screen.getByLabelText("Timeline zoom value")).toHaveTextContent("2x");
+    expect(zoomOut).toBeEnabled();
+    expect(screen.getByLabelText("Undo")).toBeDisabled();
+
+    fireEvent.change(range, { target: { value: "32" } });
+    expect(range).toHaveValue("32");
+    expect(zoomIn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    await screen.findByText("second-recording.mov");
+    await waitFor(() => expect(range).toHaveValue("1"));
+    expect(screen.getByLabelText("Timeline zoom value")).toHaveTextContent("1x");
+  });
+
   it("opens media and performs split, speed, delete, undo, and redo", async () => {
     const client = mockClient();
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
@@ -115,6 +173,113 @@ describe("App", () => {
     fireEvent.change(screen.getByRole("spinbutton", { name: "Speed multiplier" }), { target: { value: "1.5" } });
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Clip speed" }), { key: "Escape" });
     expect(screen.getByLabelText("Clip 2, 1.25x")).toBeInTheDocument();
+  });
+
+  it("saves a dirty edit and restores the saved project as a fresh equal-duration session", async () => {
+    const client = mockClient();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 80, width: 800, height: 80, toJSON: () => ({}),
+    });
+    render(<App client={client} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open video" }));
+    await screen.findByText("field-recording.mov");
+
+    fireEvent.pointerDown(screen.getByLabelText("Editor timeline").querySelector(".timeline-track")!, {
+      clientX: 400,
+      pointerId: 1,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Split/ }));
+    expect(screen.getByTitle("field-recording.mov *")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Save project"));
+    await waitFor(() => expect(client.saveProject).toHaveBeenCalledTimes(1));
+    expect(screen.getByTitle("field-recording.videoedit / field-recording.mov")).toBeInTheDocument();
+    const submitted = vi.mocked(client.saveProject).mock.calls[0];
+    expect(submitted[0]).toBe("media-1");
+    expect(submitted[1]).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "4x" }));
+    expect(screen.getByTitle("field-recording.videoedit * / field-recording.mov")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Undo"));
+    expect(screen.getByTitle("field-recording.videoedit / field-recording.mov")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Redo"));
+    expect(screen.getByTitle("field-recording.videoedit * / field-recording.mov")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Open project"));
+
+    expect(await screen.findByLabelText("Clip 2, 1.25x")).toBeInTheDocument();
+    expect(screen.getByTitle("field-recording.videoedit / field-recording.mov")).toBeInTheDocument();
+    expect(screen.getByLabelText("Undo")).toBeDisabled();
+    expect(confirm).toHaveBeenCalledWith("Discard unsaved changes and open another file?");
+  });
+
+  it("keeps edits made during an asynchronous save dirty and suppresses duplicate saves", async () => {
+    const client = mockClient();
+    const pending = deferred<ProjectInfo | null>();
+    vi.mocked(client.saveProject).mockReturnValue(pending.promise);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 80, width: 800, height: 80, toJSON: () => ({}),
+    });
+    render(<App client={client} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open video" }));
+    await screen.findByText("field-recording.mov");
+    fireEvent.pointerDown(screen.getByLabelText("Editor timeline").querySelector(".timeline-track")!, {
+      clientX: 400,
+      pointerId: 1,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Split/ }));
+
+    fireEvent.keyDown(window, { key: "s", metaKey: true });
+    fireEvent.keyDown(window, { key: "s", metaKey: true });
+    await waitFor(() => expect(client.saveProject).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText("Save project")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "4x" }));
+    pending.resolve(project);
+
+    await waitFor(() => expect(screen.getByLabelText("Save project")).toBeEnabled());
+    expect(screen.getByTitle("field-recording.videoedit * / field-recording.mov")).toBeInTheDocument();
+    expect(vi.mocked(client.saveProject).mock.calls[0][1][1].speed).toBe(1);
+    expect(screen.getByLabelText("Clip 2, 4x")).toBeInTheDocument();
+  });
+
+  it("preserves the current editor when project loading fails", async () => {
+    const client = mockClient();
+    vi.mocked(client.openProject).mockRejectedValue({
+      code: "source_changed",
+      message: "the project source changed",
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 80, width: 800, height: 80, toJSON: () => ({}),
+    });
+    render(<App client={client} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open video" }));
+    await screen.findByText("field-recording.mov");
+    fireEvent.pointerDown(screen.getByLabelText("Editor timeline").querySelector(".timeline-track")!, {
+      clientX: 400,
+      pointerId: 1,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Split/ }));
+
+    fireEvent.click(screen.getByLabelText("Open project"));
+    expect(await screen.findByRole("alertdialog", { name: "Project action failed" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Clip 2, 1x")).toBeInTheDocument();
+    expect(screen.getByTitle("field-recording.mov *")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("loads and saves an intentionally empty project timeline", async () => {
+    const client = mockClient();
+    vi.mocked(client.openProject).mockResolvedValue({ ...loadedProject, clips: [] });
+    render(<App client={client} />);
+    fireEvent.click(screen.getByLabelText("Open project"));
+
+    expect(await screen.findByText("No clips")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
+    expect(screen.getByTitle("field-recording.videoedit / field-recording.mov")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Save project"));
+    await waitFor(() => expect(client.saveProject).toHaveBeenCalledWith("project-media-1", []));
   });
 
   it("starts export and presents successful completion", async () => {

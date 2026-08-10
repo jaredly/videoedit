@@ -42,8 +42,12 @@ pub(crate) fn clip_output_duration_us(
     Ok(output_duration_us as i64)
 }
 
-pub fn validate_clips(clips: &[ClipInput], source_duration_us: i64) -> Result<i64, MediaError> {
-    if clips.is_empty() {
+fn validate_clips_with_empty_policy(
+    clips: &[ClipInput],
+    source_duration_us: i64,
+    allow_empty: bool,
+) -> Result<i64, MediaError> {
+    if clips.is_empty() && !allow_empty {
         return Err(MediaError::InvalidInput(
             "at least one clip is required".into(),
         ));
@@ -75,6 +79,17 @@ pub fn validate_clips(clips: &[ClipInput], source_duration_us: i64) -> Result<i6
         previous_end = clip.source_end_us;
     }
     Ok(output_duration_us)
+}
+
+pub fn validate_clips(clips: &[ClipInput], source_duration_us: i64) -> Result<i64, MediaError> {
+    validate_clips_with_empty_policy(clips, source_duration_us, false)
+}
+
+pub fn validate_project_clips(
+    clips: &[ClipInput],
+    source_duration_us: i64,
+) -> Result<i64, MediaError> {
+    validate_clips_with_empty_policy(clips, source_duration_us, true)
 }
 
 #[cfg(test)]
@@ -111,6 +126,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fractional, 1_466_668);
+        assert_eq!(validate_project_clips(&[], 4_000_000).unwrap(), 0);
     }
 
     #[test]

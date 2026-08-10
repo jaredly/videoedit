@@ -36,6 +36,7 @@ pub async fn open_media(
     let path = canonical_source(&selected)?;
     let worker_path = path.clone();
     let metadata = executor::run(move || asset::inspect(&worker_path))?;
+    let source_fingerprint = fingerprint(&path)?;
     let media_id = Uuid::new_v4().to_string();
     let descriptor = MediaDescriptor::new(media_id, &path, metadata);
     app.asset_protocol_scope()
@@ -47,7 +48,7 @@ pub async fn open_media(
         .registry
         .lock()
         .map_err(|_| MediaError::Native("media registry lock was poisoned".into()))?
-        .register_media(path, descriptor.clone())?;
+        .register_media(path, descriptor.clone(), source_fingerprint, None);
     Ok(Some(descriptor))
 }
 

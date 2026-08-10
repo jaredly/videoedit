@@ -6,7 +6,7 @@ use super::asset::AssetMetadata;
 
 pub const MIN_CLIP_DURATION_US: i64 = 10_000;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipInput {
     pub id: String,
@@ -15,7 +15,7 @@ pub struct ClipInput {
     pub speed: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaDescriptor {
     pub media_id: String,
@@ -25,6 +25,31 @@ pub struct MediaDescriptor {
     pub width: u32,
     pub height: u32,
     pub has_audio: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInfo {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+impl ProjectInfo {
+    pub fn new(path: PathBuf) -> Self {
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled.videoedit".into());
+        Self { name, path }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedProject {
+    pub media: MediaDescriptor,
+    pub project: ProjectInfo,
+    pub clips: Vec<ClipInput>,
 }
 
 impl MediaDescriptor {

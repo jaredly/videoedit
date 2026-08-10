@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MediaDescriptor } from "../domain/types";
-import type { ExportProgress } from "../domain/types";
+import { persistentClipSnapshot } from "../domain/clips";
+import type {
+  Clip,
+  ExportProgress,
+  LoadedProject,
+  MediaDescriptor,
+  ProjectInfo,
+} from "../domain/types";
 import type { MediaClient } from "../media/client";
 import type { PreviewState } from "../media/previewController";
 import { reducePreviewProgress } from "../media/previewController";
@@ -8,7 +14,10 @@ import { reducePreviewProgress } from "../media/previewController";
 type SessionState = {
   media: MediaDescriptor | null;
   videoUrl: string | null;
+  project: ProjectInfo | null;
+  savedClipSnapshot: string | null;
   loading: boolean;
+  saving: boolean;
   error: string | null;
   preview: PreviewState;
 };
@@ -16,7 +25,10 @@ type SessionState = {
 const initialState: SessionState = {
   media: null,
   videoUrl: null,
+  project: null,
+  savedClipSnapshot: null,
   loading: false,
+  saving: false,
   error: null,
   preview: { status: "direct" },
 };
@@ -29,6 +41,7 @@ function errorMessage(error: unknown): string {
 export function useMediaSession(client: MediaClient) {
   const [state, setState] = useState<SessionState>(initialState);
   const stateRef = useRef(state);
+  const savingRef = useRef(false);
   const earlyPreviewEvents = useRef(new Map<string, ExportProgress>());
   stateRef.current = state;
 
@@ -54,25 +67,87 @@ export function useMediaSession(client: MediaClient) {
     return () => dispose();
   }, [client]);
 
-  const open = useCallback(async () => {
+  const chooseMedia = useCallback(async () => {
     setState((value) => ({ ...value, loading: true, error: null }));
     try {
-      const media = await client.openMedia();
-      if (!media) {
-        setState((value) => ({ ...value, loading: false }));
-        return null;
-      }
-      setState({
-        media,
-        videoUrl: client.previewUrl(media.previewPath),
-        loading: false,
-        error: null,
-        preview: { status: "direct" },
-      });
-      return media;
+      return await client.openMedia();
     } catch (error) {
-      setState((value) => ({ ...value, loading: false, error: errorMessage(error) }));
+      setState((value) => ({ ...value, error: errorMessage(error) }));
       return null;
+    } finally {
+      setState((value) => ({ ...value, loading: false }));
+    }
+  }, [client]);
+
+  const chooseProject = useCallback(async () => {
+    setState((value) => ({ ...value, loading: true, error: null }));
+    try {
+      return await client.openProject();
+    } catch (error) {
+      setState((value) => ({ ...value, error: errorMessage(error) }));
+      return null;
+    } finally {
+      setState((value) => ({ ...value, loading: false }));
+    }
+  }, [client]);
+
+  const installMedia = useCallback((media: MediaDescriptor) => {
+    earlyPreviewEvents.current.clear();
+    setState({
+      media,
+      videoUrl: client.previewUrl(media.previewPath),
+      project: null,
+      savedClipSnapshot: null,
+      loading: false,
+      saving: false,
+      error: null,
+      preview: { status: "direct" },
+    });
+  }, [client]);
+
+  const installProject = useCallback((loaded: LoadedProject) => {
+    earlyPreviewEvents.current.clear();
+    setState({
+      media: loaded.media,
+      videoUrl: client.previewUrl(loaded.media.previewPath),
+      project: loaded.project,
+      savedClipSnapshot: persistentClipSnapshot(loaded.clips),
+      loading: false,
+      saving: false,
+      error: null,
+      preview: { status: "direct" },
+    });
+  }, [client]);
+
+  const saveProject = useCallback(async (clips: Clip[]) => {
+    const current = stateRef.current;
+    if (!current.media || savingRef.current) return null;
+    const mediaId = current.media.mediaId;
+    const submittedClips = clips.map((clip) => ({ ...clip }));
+    const submittedSnapshot = persistentClipSnapshot(submittedClips);
+    savingRef.current = true;
+    setState((value) => ({ ...value, saving: true, error: null }));
+    try {
+      const project = await client.saveProject(mediaId, submittedClips);
+      setState((value) => {
+        if (value.media?.mediaId !== mediaId) return value;
+        if (!project) return { ...value, saving: false };
+        return {
+          ...value,
+          project,
+          savedClipSnapshot: submittedSnapshot,
+          saving: false,
+          error: null,
+        };
+      });
+      return project;
+    } catch (error) {
+      setState((value) => value.media?.mediaId === mediaId
+        ? { ...value, saving: false, error: errorMessage(error) }
+        : value);
+      return null;
+    } finally {
+      savingRef.current = false;
     }
   }, [client]);
 
@@ -128,5 +203,24 @@ export function useMediaSession(client: MediaClient) {
     if (preview.status === "preparing") await client.cancelExport(preview.exportId);
   }, [client]);
 
-  return { ...state, open, preparePreview, cancelPreview };
+  const dismissError = useCallback(() => {
+    setState((value) => ({ ...value, error: null }));
+  }, []);
+
+  const reportError = useCallback((error: unknown) => {
+    setState((value) => ({ ...value, error: errorMessage(error) }));
+  }, []);
+
+  return {
+    ...state,
+    chooseMedia,
+    chooseProject,
+    installMedia,
+    installProject,
+    saveProject,
+    preparePreview,
+    cancelPreview,
+    dismissError,
+    reportError,
+  };
 }

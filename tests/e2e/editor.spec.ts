@@ -1,5 +1,144 @@
 import { expect, test } from "@playwright/test";
 
+test("aligns and scrubs the playhead within a minimum-width clip", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 620 });
+  await page.goto("/?demo=1");
+  await page.getByRole("button", { name: "Open video" }).click();
+  await expect(page.getByText("color-bars.mp4")).toBeVisible();
+
+  const track = page.locator(".timeline-track");
+  const initialTrackBounds = await track.boundingBox();
+  if (!initialTrackBounds) throw new Error("timeline track is not visible");
+  await page.mouse.click(
+    initialTrackBounds.x + 4,
+    initialTrackBounds.y + initialTrackBounds.height / 2,
+  );
+  await expect(page.getByRole("button", { name: /Split/ })).toBeEnabled();
+  await page.getByRole("button", { name: /Split/ }).click();
+
+  const firstClip = page.getByLabel("Clip 1, 1x");
+  const content = page.locator(".timeline-content");
+  const ruler = page.locator(".timeline-ruler");
+  const zoom = page.getByRole("slider", { name: "Timeline zoom" });
+  let firstClipBounds = await firstClip.boundingBox();
+  let playheadBounds = await page.locator(".playhead").boundingBox();
+  if (!firstClipBounds || !playheadBounds) throw new Error("short clip geometry is unavailable");
+  expect(firstClipBounds.width).toBeCloseTo(16, 1);
+  expect(Math.abs(firstClipBounds.x + firstClipBounds.width - playheadBounds.x)).toBeLessThan(2);
+  const oneXMetrics = await track.evaluate((element) => ({
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+  }));
+  expect(oneXMetrics.scrollWidth).toBe(oneXMetrics.clientWidth);
+  expect(await content.evaluate((element) => parseFloat((element as HTMLElement).style.width)))
+    .toBeCloseTo(oneXMetrics.clientWidth, 5);
+  await expect(page.locator(".timeline-tick[data-time-us='1000000']")).toHaveCount(1);
+
+  const firstClipMidpoint = firstClipBounds.x + firstClipBounds.width / 2;
+  await page.mouse.click(firstClipMidpoint, firstClipBounds.y + firstClipBounds.height / 2);
+  playheadBounds = await page.locator(".playhead").boundingBox();
+  if (!playheadBounds) throw new Error("short clip playhead is unavailable");
+  expect(Math.abs(firstClipMidpoint - playheadBounds.x)).toBeLessThan(2);
+  await expect.poll(() => page.locator("video").evaluate((element) => (
+    element as HTMLVideoElement
+  ).currentTime)).toBeGreaterThan(0.003);
+  expect(await page.locator("video").evaluate((element) => (
+    element as HTMLVideoElement
+  ).currentTime)).toBeLessThan(0.02);
+
+  await page.mouse.click(
+    firstClipBounds.x + firstClipBounds.width,
+    firstClipBounds.y + firstClipBounds.height / 2,
+  );
+  await page.getByRole("button", { name: "Zoom timeline in" }).click();
+  await expect(zoom).toHaveValue("2");
+  firstClipBounds = await firstClip.boundingBox();
+  playheadBounds = await page.locator(".playhead").boundingBox();
+  if (!firstClipBounds || !playheadBounds) throw new Error("zoomed short clip geometry is unavailable");
+  expect(firstClipBounds.width).toBeCloseTo(32, 1);
+  expect(await content.evaluate((element) => parseFloat((element as HTMLElement).style.width)))
+    .toBeCloseTo(oneXMetrics.clientWidth * 2, 5);
+  expect(await page.locator(".playhead").evaluate((element) => (
+    parseFloat((element as HTMLElement).style.left)
+  ))).toBeCloseTo(32, 5);
+  expect(Math.abs(firstClipBounds.x + firstClipBounds.width - playheadBounds.x)).toBeLessThan(2);
+  expect(await track.evaluate((element) => element.scrollLeft)).toBeCloseTo(16, 1);
+
+  const requestedScrollLeft = Math.min(120, oneXMetrics.clientWidth / 2);
+  await track.evaluate((element, scrollLeft) => {
+    element.scrollLeft = scrollLeft;
+    element.dispatchEvent(new Event("scroll"));
+  }, requestedScrollLeft);
+  await expect.poll(() => ruler.evaluate((element) => element.scrollLeft))
+    .toBeCloseTo(requestedScrollLeft, 1);
+  const zoomedTrackBounds = await track.boundingBox();
+  if (!zoomedTrackBounds) throw new Error("zoomed timeline track is unavailable");
+  const scrolledScrubPosition = zoomedTrackBounds.x + zoomedTrackBounds.width * 0.6;
+  await page.mouse.click(scrolledScrubPosition, zoomedTrackBounds.y + zoomedTrackBounds.height / 2);
+  playheadBounds = await page.locator(".playhead").boundingBox();
+  if (!playheadBounds) throw new Error("scrolled timeline playhead is unavailable");
+  expect(Math.abs(scrolledScrubPosition - playheadBounds.x)).toBeLessThan(2);
+
+  await zoom.fill("1");
+  await expect(zoom).toHaveValue("1");
+  firstClipBounds = await firstClip.boundingBox();
+  if (!firstClipBounds) throw new Error("restored short clip geometry is unavailable");
+  await page.mouse.click(
+    firstClipBounds.x + firstClipBounds.width,
+    firstClipBounds.y + firstClipBounds.height / 2,
+  );
+  await page.setViewportSize({ width: 1180, height: 760 });
+  firstClipBounds = await firstClip.boundingBox();
+  playheadBounds = await page.locator(".playhead").boundingBox();
+  if (!firstClipBounds || !playheadBounds) throw new Error("resized short clip geometry is unavailable");
+  expect(firstClipBounds.width).toBeCloseTo(16, 1);
+  expect(Math.abs(firstClipBounds.x + firstClipBounds.width - playheadBounds.x)).toBeLessThan(2);
+
+  const resizedTrackBounds = await track.boundingBox();
+  if (!resizedTrackBounds) throw new Error("resized timeline track is unavailable");
+  const normalPosition = resizedTrackBounds.x + resizedTrackBounds.width * 0.5;
+  await page.mouse.click(normalPosition, resizedTrackBounds.y + resizedTrackBounds.height / 2);
+  playheadBounds = await page.locator(".playhead").boundingBox();
+  if (!playheadBounds) throw new Error("resized timeline playhead is unavailable");
+  expect(Math.abs(normalPosition - playheadBounds.x)).toBeLessThan(2);
+
+  await track.evaluate((element) => {
+    element.scrollLeft = 0;
+    element.dispatchEvent(new Event("scroll"));
+  });
+  await page.mouse.click(
+    resizedTrackBounds.x + 1,
+    resizedTrackBounds.y + resizedTrackBounds.height / 2,
+  );
+  await zoom.fill("32");
+  await expect(zoom).toHaveValue("32");
+  expect(await firstClip.evaluate((element) => (element as HTMLElement).offsetWidth)).toBe(512);
+  const tenthSecondTick = page.locator(".timeline-tick[data-time-us='100000']");
+  await expect(tenthSecondTick).toHaveCount(1);
+  await expect(tenthSecondTick.locator(".timeline-tick-label")).toHaveText("00:00.1");
+  const tenthSecondPosition = await tenthSecondTick.evaluate((element) => (
+    parseFloat((element as HTMLElement).style.left)
+  ));
+  const highZoomTrackBounds = await track.boundingBox();
+  if (!highZoomTrackBounds) throw new Error("high-zoom timeline track is unavailable");
+  await track.evaluate((element, scrollLeft) => {
+    element.scrollLeft = scrollLeft;
+    element.dispatchEvent(new Event("scroll"));
+  }, Math.max(0, tenthSecondPosition - highZoomTrackBounds.width / 2));
+  const tenthSecondTickBounds = await tenthSecondTick.boundingBox();
+  if (!tenthSecondTickBounds) throw new Error("tenth-second tick is unavailable");
+  await page.mouse.click(
+    tenthSecondTickBounds.x,
+    highZoomTrackBounds.y + highZoomTrackBounds.height / 2,
+  );
+  playheadBounds = await page.locator(".playhead").boundingBox();
+  if (!playheadBounds) throw new Error("high-zoom playhead is unavailable");
+  expect(Math.abs(tenthSecondTickBounds.x - playheadBounds.x)).toBeLessThan(2);
+  expect(Math.abs(await page.locator(".playhead").evaluate((element) => (
+    parseFloat((element as HTMLElement).style.left)
+  )) - tenthSecondPosition)).toBeLessThan(0.1);
+});
+
 test("edits a demo video at the minimum editor size", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 620 });
   await page.goto("/?demo=1");
@@ -60,6 +199,42 @@ test("edits a demo video at the minimum editor size", async ({ page }) => {
   await expect.poll(
     () => video.evaluate((element) => (element as HTMLVideoElement).currentTime),
   ).toBeGreaterThan(fastStart + 0.3);
+});
+
+test("saves edits and reloads the in-memory demo project", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 760 });
+  await page.goto("/?demo=1");
+  await page.getByRole("button", { name: "Open video" }).click();
+  const track = page.locator(".timeline-track");
+  const bounds = await track.boundingBox();
+  if (!bounds) throw new Error("timeline track is not visible");
+  await page.mouse.click(bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5);
+  await page.getByRole("button", { name: /Split/ }).click();
+  await page.getByLabel("Clip 2, 1x").click({ button: "right" });
+  await page.getByRole("spinbutton", { name: "Speed multiplier" }).fill("1.25");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByLabel("Clip 2, 1.25x")).toBeVisible();
+
+  await page.keyboard.press("Meta+s");
+  await expect(page.locator(".file-title")).toHaveAttribute(
+    "title",
+    "color-bars.videoedit / color-bars.mp4",
+  );
+  await page.getByRole("button", { name: "4x" }).click();
+  await expect(page.locator(".file-title")).toHaveAttribute(
+    "title",
+    "color-bars.videoedit * / color-bars.mp4",
+  );
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByLabel("Open project").click();
+  await expect(page.getByLabel("Clip 2, 1.25x")).toBeVisible();
+  await expect(page.getByLabel("Clip 2, 4x")).toHaveCount(0);
+  await expect(page.getByLabel("Undo")).toBeDisabled();
+  await expect(page.locator(".file-title")).toHaveAttribute(
+    "title",
+    "color-bars.videoedit / color-bars.mp4",
+  );
 });
 
 test("shows export progress and completion at normal size", async ({ page }) => {

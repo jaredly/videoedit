@@ -50,7 +50,8 @@ describe("useEditedPlayback", () => {
       sourceEndUs: 4_000_000,
       speed: 1.25,
     }];
-    const { result } = renderHook(() => useEditedPlayback({ current: video }, clips));
+    const videoRef = { current: video };
+    const { result } = renderHook(() => useEditedPlayback(videoRef, clips));
 
     await act(async () => { await result.current.toggle(); });
     now = 140;
@@ -88,11 +89,45 @@ describe("useEditedPlayback", () => {
       sourceEndUs: 4_000_000,
       speed: 15,
     }];
-    const { result } = renderHook(() => useEditedPlayback({ current: video }, clips));
+    const videoRef = { current: video };
+    const { result } = renderHook(() => useEditedPlayback(videoRef, clips));
 
     expect(pause).toHaveBeenCalled();
     expect(result.current.playing).toBe(false);
     act(() => { void result.current.toggle(); });
     expect(play).not.toHaveBeenCalled();
+  });
+
+  it("resets playback and seeks to the first restored clip for a new media identity", () => {
+    const video = document.createElement("video");
+    let currentTime = 0;
+    let playbackRate = 1;
+    Object.defineProperties(video, {
+      currentTime: {
+        configurable: true,
+        get: () => currentTime,
+        set: (value: number) => { currentTime = value; },
+      },
+      playbackRate: {
+        configurable: true,
+        get: () => playbackRate,
+        set: (value: number) => { playbackRate = value; },
+      },
+      pause: { configurable: true, value: vi.fn() },
+    });
+    const first: Clip[] = [{ id: "a", sourceStartUs: 0, sourceEndUs: 2_000_000, speed: 1 }];
+    const restored: Clip[] = [{ id: "b", sourceStartUs: 1_000_000, sourceEndUs: 2_000_000, speed: 2 }];
+    const videoRef = { current: video };
+    const { result, rerender } = renderHook(
+      ({ clips, mediaId }) => useEditedPlayback(videoRef, clips, mediaId),
+      { initialProps: { clips: first, mediaId: "media-a" } },
+    );
+
+    act(() => result.current.seek(1_000_000));
+    expect(result.current.playheadUs).toBe(1_000_000);
+    rerender({ clips: restored, mediaId: "media-b" });
+    expect(result.current.playheadUs).toBe(0);
+    expect(currentTime).toBe(1);
+    expect(playbackRate).toBe(2);
   });
 });

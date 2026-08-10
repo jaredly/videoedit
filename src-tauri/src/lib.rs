@@ -19,6 +19,8 @@ pub fn run() {
             commands::media::choose_export_path,
             commands::media::start_export,
             commands::media::cancel_export,
+            commands::project::open_project,
+            commands::project::save_project,
         ])
         .setup(|app| {
             if let Ok(cache_dir) = app.path().app_cache_dir() {

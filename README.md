@@ -3,7 +3,7 @@
 VideoEdit is a focused, non-destructive video editor for macOS. It opens one
 MP4 or MOV, supports scrubbing, split/delete edits, per-clip 1x/2x/4x speed
 presets, custom acceleration from 1x through 15x in 0.01 increments, undo/redo,
-edited-sequence preview, and H.264/AAC MP4 export.
+edited-sequence preview, versioned project save/load, and H.264/AAC MP4 export.
 
 The app uses Tauri 2 and React for the desktop UI. Its Rust backend calls the
 installed macOS AVFoundation framework through `objc2`; it does not ship,
@@ -24,8 +24,9 @@ pnpm tauri dev
 ```
 
 The browser-only UI demo is available during development at
-`http://127.0.0.1:1420/?demo=1`. It uses a project-owned AVFoundation fixture;
-native file dialogs and export remain available only in the Tauri app.
+`http://127.0.0.1:1420/?demo=1`. It uses a project-owned AVFoundation fixture
+and in-memory project storage; native file dialogs and export remain available
+only in the Tauri app.
 
 ## Verification
 
@@ -63,10 +64,22 @@ pnpm tauri build --target universal-apple-darwin
 Container extensions do not guarantee codec support. Unsupported, protected,
 changed, or unreadable sources are rejected without modifying the original.
 
+## Project Files
+
+Save Project creates a plain, pretty-printed `.videoedit` JSON file. It stores
+the project format version, the source video's canonical path, size and
+modification-time fingerprint, source duration, and the ordered clip ranges and
+speeds. It never embeds or modifies the source video.
+
+The first save uses a native file picker; later saves reuse that project path.
+Opening a project re-inspects its external source before restoring the timeline.
+A moved, missing, or changed source is rejected because this version does not
+provide relinking or portable relative-path resolution.
+
 ## Current Limits
 
-VideoEdit is macOS-only and session-only. It does not save projects, combine
-multiple sources, reorder tracks, add transitions/titles/effects, guarantee HDR
-metadata, or provide frame-accurate professional timecode. Intel artifacts can
-be cross-built from Apple Silicon, but Intel runtime validation requires Intel
+VideoEdit is macOS-only. It does not combine multiple sources, reorder tracks,
+relink project media, add transitions/titles/effects, guarantee HDR metadata,
+or provide frame-accurate professional timecode. Intel artifacts can be
+cross-built from Apple Silicon, but Intel runtime validation requires Intel
 hardware.

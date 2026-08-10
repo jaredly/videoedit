@@ -14,7 +14,11 @@ function applyPlaybackRate(video: HTMLVideoElement, speed: number): boolean {
   }
 }
 
-export function useEditedPlayback(videoRef: RefObject<HTMLVideoElement | null>, clips: Clip[]) {
+export function useEditedPlayback(
+  videoRef: RefObject<HTMLVideoElement | null>,
+  clips: Clip[],
+  mediaId: string | null = null,
+) {
   const [playheadUs, setPlayheadUs] = useState(0);
   const [playing, setPlaying] = useState(false);
   const durationUs = outputDurationUs(clips);
@@ -111,6 +115,14 @@ export function useEditedPlayback(videoRef: RefObject<HTMLVideoElement | null>, 
       if (frameHandle && "cancelVideoFrameCallback" in video) video.cancelVideoFrameCallback(frameHandle);
     };
   }, [playing, synchronize, videoRef]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video && !video.paused) video.pause();
+    setPlaying(false);
+    lastUiUpdateRef.current = 0;
+    seek(0);
+  }, [mediaId, seek, videoRef]);
 
   useEffect(() => {
     if (playheadRef.current > durationUs) seek(durationUs);
