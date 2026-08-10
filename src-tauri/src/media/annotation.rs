@@ -13,7 +13,7 @@ pub const MIN_FONT_SIZE_PX: i64 = 8;
 pub const MAX_FONT_SIZE_PX: i64 = 512;
 const MAX_FONT_FAMILY_LENGTH: usize = 160;
 #[cfg(target_os = "macos")]
-const MAX_CUES_PER_ANIMATION: usize = 16;
+const MAX_CUES_PER_ANIMATION: usize = 4;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnnotationCue {

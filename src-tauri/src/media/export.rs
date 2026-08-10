@@ -628,7 +628,7 @@ mod tests {
         )
         .unwrap();
 
-        let masks: Vec<_> = [500_000, 1_500_000]
+        let masks: Vec<_> = [100_000, 200_000]
             .into_iter()
             .map(|time_us| {
                 let (inside, outside, mask) = foreground_pixels(
