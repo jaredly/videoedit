@@ -1,6 +1,8 @@
 import { LoaderCircle, VideoOff, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { PreviewState } from "../media/previewController";
+import type { AnnotationSettings } from "../domain/types";
+import { VideoAnnotationOverlay } from "./VideoAnnotationOverlay";
 
 type Props = {
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -8,6 +10,8 @@ type Props = {
   mediaWidth: number;
   mediaHeight: number;
   preview: PreviewState;
+  annotation: AnnotationSettings | null;
+  annotationLabel: string | null;
   onDecodeError: () => void;
   onCancelPreview: () => void;
 };
@@ -36,6 +40,8 @@ export function VideoPreview({
   mediaWidth,
   mediaHeight,
   preview,
+  annotation,
+  annotationLabel,
   onDecodeError,
   onCancelPreview,
 }: Props) {
@@ -68,6 +74,14 @@ export function VideoPreview({
         playsInline
         style={videoSize ? { width: videoSize.width, height: videoSize.height } : { visibility: "hidden" }}
       />
+      {videoSize && annotation && annotationLabel && (
+        <VideoAnnotationOverlay
+          settings={annotation}
+          label={annotationLabel}
+          mediaWidth={mediaWidth}
+          videoSize={videoSize}
+        />
+      )}
       {preview.status === "preparing" && (
         <div className="preview-status" role="status">
           <LoaderCircle className="spin" size={24} />

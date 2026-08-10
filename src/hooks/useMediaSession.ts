@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { persistentClipSnapshot } from "../domain/clips";
+import { persistentEditSnapshot } from "../domain/clips";
 import type {
+  AnnotationSettings,
   Clip,
   ExportProgress,
   LoadedProject,
@@ -15,7 +16,7 @@ type SessionState = {
   media: MediaDescriptor | null;
   videoUrl: string | null;
   project: ProjectInfo | null;
-  savedClipSnapshot: string | null;
+  savedEditSnapshot: string | null;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -26,7 +27,7 @@ const initialState: SessionState = {
   media: null,
   videoUrl: null,
   project: null,
-  savedClipSnapshot: null,
+  savedEditSnapshot: null,
   loading: false,
   saving: false,
   error: null,
@@ -97,7 +98,7 @@ export function useMediaSession(client: MediaClient) {
       media,
       videoUrl: client.previewUrl(media.previewPath),
       project: null,
-      savedClipSnapshot: null,
+      savedEditSnapshot: null,
       loading: false,
       saving: false,
       error: null,
@@ -111,7 +112,7 @@ export function useMediaSession(client: MediaClient) {
       media: loaded.media,
       videoUrl: client.previewUrl(loaded.media.previewPath),
       project: loaded.project,
-      savedClipSnapshot: persistentClipSnapshot(loaded.clips),
+      savedEditSnapshot: persistentEditSnapshot(loaded.clips, loaded.annotation),
       loading: false,
       saving: false,
       error: null,
@@ -119,23 +120,27 @@ export function useMediaSession(client: MediaClient) {
     });
   }, [client]);
 
-  const saveProject = useCallback(async (clips: Clip[]) => {
+  const saveProject = useCallback(async (
+    clips: Clip[],
+    annotation: AnnotationSettings | null,
+  ) => {
     const current = stateRef.current;
     if (!current.media || savingRef.current) return null;
     const mediaId = current.media.mediaId;
     const submittedClips = clips.map((clip) => ({ ...clip }));
-    const submittedSnapshot = persistentClipSnapshot(submittedClips);
+    const submittedAnnotation = annotation ? { ...annotation } : null;
+    const submittedSnapshot = persistentEditSnapshot(submittedClips, submittedAnnotation);
     savingRef.current = true;
     setState((value) => ({ ...value, saving: true, error: null }));
     try {
-      const project = await client.saveProject(mediaId, submittedClips);
+      const project = await client.saveProject(mediaId, submittedClips, submittedAnnotation);
       setState((value) => {
         if (value.media?.mediaId !== mediaId) return value;
         if (!project) return { ...value, saving: false };
         return {
           ...value,
           project,
-          savedClipSnapshot: submittedSnapshot,
+          savedEditSnapshot: submittedSnapshot,
           saving: false,
           error: null,
         };

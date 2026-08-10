@@ -303,3 +303,81 @@ test("shows export progress and completion at normal size", async ({ page }) => 
     animations: "disabled",
   });
 });
+
+test("configures, previews, and reloads a video annotation", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 620 });
+  await page.goto("/?demo=1");
+  await page.getByRole("button", { name: "Open video" }).click();
+  const video = page.getByLabel("Video preview").locator("video");
+  await expect(video).toHaveJSProperty("readyState", 4);
+
+  await page.getByRole("button", { name: "Add annotation" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add annotation" });
+  await expect(dialog).toBeVisible();
+  const dialogBounds = await dialog.boundingBox();
+  if (!dialogBounds) throw new Error("annotation dialog geometry is unavailable");
+  expect(dialogBounds.x).toBeGreaterThanOrEqual(0);
+  expect(dialogBounds.y).toBeGreaterThanOrEqual(0);
+  expect(dialogBounds.x + dialogBounds.width).toBeLessThanOrEqual(900);
+  expect(dialogBounds.y + dialogBounds.height).toBeLessThanOrEqual(620);
+  await expect(page.locator(".app-shell")).toHaveScreenshot("annotation-dialog-minimum.png", {
+    animations: "disabled",
+  });
+
+  await page.getByRole("spinbutton", { name: "Font size" }).fill("36");
+  await page.getByLabel("Color", { exact: true }).fill("#7fd1b9");
+  await page.getByRole("button", { name: "Top left" }).click();
+  await page.getByRole("spinbutton", { name: "Edge margin" }).fill("12");
+  await page.getByRole("button", { name: "Apply" }).click();
+  const overlay = page.locator(".video-annotation-overlay");
+  await expect(overlay).toContainText("1x | 00:00");
+  await expect(overlay).toHaveCSS("pointer-events", "none");
+  let videoBounds = await video.boundingBox();
+  let overlayBounds = await overlay.boundingBox();
+  if (!videoBounds || !overlayBounds) throw new Error("annotation overlay geometry is unavailable");
+  expect(Math.abs(videoBounds.x - overlayBounds.x)).toBeLessThan(1);
+  expect(Math.abs(videoBounds.y - overlayBounds.y)).toBeLessThan(1);
+  expect(Math.abs(videoBounds.width - overlayBounds.width)).toBeLessThan(1);
+  expect(Math.abs(videoBounds.height - overlayBounds.height)).toBeLessThan(1);
+
+  const track = page.locator(".timeline-track");
+  const trackBounds = await track.boundingBox();
+  if (!trackBounds) throw new Error("timeline geometry is unavailable");
+  await page.mouse.click(
+    trackBounds.x + trackBounds.width * 0.76,
+    trackBounds.y + trackBounds.height / 2,
+  );
+  await expect(overlay).toContainText("1x | 00:03");
+
+  await video.evaluate((element) => element.dispatchEvent(new Event("error")));
+  await expect(video).toHaveAttribute("src", /proxy=1/);
+  await expect(overlay).toContainText("1x | 00:03");
+
+  await page.setViewportSize({ width: 1180, height: 760 });
+  await page.getByRole("button", { name: "Edit annotation" }).click();
+  await page.getByRole("button", { name: "Center", exact: true }).click();
+  await expect(page.locator(".app-shell")).toHaveScreenshot("annotation-dialog-center.png", {
+    animations: "disabled",
+  });
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(overlay).toHaveCSS("align-items", "center");
+  await expect(overlay).toHaveCSS("justify-items", "center");
+  videoBounds = await video.boundingBox();
+  overlayBounds = await overlay.boundingBox();
+  if (!videoBounds || !overlayBounds) throw new Error("resized annotation geometry is unavailable");
+  expect(Math.abs(videoBounds.width - overlayBounds.width)).toBeLessThan(1);
+  expect(Math.abs(videoBounds.height - overlayBounds.height)).toBeLessThan(1);
+
+  await page.keyboard.press("Meta+s");
+  await expect(page.locator(".file-title")).toHaveAttribute(
+    "title",
+    "color-bars.videoedit / color-bars.mp4",
+  );
+  await page.getByRole("button", { name: "Edit annotation" }).click();
+  await page.getByRole("button", { name: "Remove annotation" }).click();
+  await expect(page.getByRole("button", { name: "Add annotation" })).toBeVisible();
+  page.once("dialog", (replacement) => replacement.accept());
+  await page.getByLabel("Open project").click();
+  await expect(page.getByRole("button", { name: "Edit annotation" })).toBeVisible();
+  await expect(page.locator(".video-annotation-overlay")).toContainText("1x | 00:00");
+});

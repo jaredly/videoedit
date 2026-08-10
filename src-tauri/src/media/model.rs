@@ -15,6 +15,38 @@ pub struct ClipInput {
     pub speed: f64,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnnotationPosition {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    LeftCenter,
+    Center,
+    RightCenter,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnnotationInput {
+    pub font_family: String,
+    pub font_size_px: i64,
+    pub color: String,
+    pub bold: bool,
+    pub position: AnnotationPosition,
+    pub margin_px: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationFontOption {
+    pub family: String,
+    pub supports_bold: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaDescriptor {
@@ -50,6 +82,7 @@ pub struct LoadedProject {
     pub media: MediaDescriptor,
     pub project: ProjectInfo,
     pub clips: Vec<ClipInput>,
+    pub annotation: Option<AnnotationInput>,
 }
 
 impl MediaDescriptor {

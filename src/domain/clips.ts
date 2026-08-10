@@ -1,4 +1,5 @@
-import type { Clip, EditState, Speed } from "./types";
+import { annotationSettingsEqual, annotationSettingsError } from "./annotation";
+import type { AnnotationSettings, Clip, EditState, Speed } from "./types";
 import { canonicalizeSpeed, isValidSpeed } from "./speed";
 
 export const MIN_CLIP_DURATION_US = 10_000;
@@ -18,14 +19,20 @@ export function createInitialState(
   return {
     sourceDurationUs,
     clips: [{ id, sourceStartUs: 0, sourceEndUs: sourceDurationUs, speed: 1 }],
+    annotation: null,
     selectedClipId: id,
   };
 }
 
-export function createRestoredState(sourceDurationUs: number, clips: Clip[]): EditState {
+export function createRestoredState(
+  sourceDurationUs: number,
+  clips: Clip[],
+  annotation: AnnotationSettings | null = null,
+): EditState {
   const restored: EditState = {
     sourceDurationUs,
     clips: clips.map((clip) => ({ ...clip })),
+    annotation: annotation ? { ...annotation } : null,
     selectedClipId: clips[0]?.id ?? null,
   };
   const errors = validateEditState(restored);
@@ -33,13 +40,19 @@ export function createRestoredState(sourceDurationUs: number, clips: Clip[]): Ed
   return restored;
 }
 
-export function persistentClipSnapshot(clips: Clip[]): string {
-  return JSON.stringify(clips.map(({ id, sourceStartUs, sourceEndUs, speed }) => ({
-    id,
-    sourceStartUs,
-    sourceEndUs,
-    speed,
-  })));
+export function persistentEditSnapshot(
+  clips: Clip[],
+  annotation: AnnotationSettings | null,
+): string {
+  return JSON.stringify({
+    clips: clips.map(({ id, sourceStartUs, sourceEndUs, speed }) => ({
+      id,
+      sourceStartUs,
+      sourceEndUs,
+      speed,
+    })),
+    annotation,
+  });
 }
 
 export function validateEditState(state: EditState): string[] {
@@ -71,6 +84,10 @@ export function validateEditState(state: EditState): string[] {
 
   if (state.selectedClipId !== null && !ids.has(state.selectedClipId)) {
     errors.push("Selected clip does not exist.");
+  }
+  if (state.annotation) {
+    const annotationError = annotationSettingsError(state.annotation);
+    if (annotationError) errors.push(annotationError);
   }
   return errors;
 }
@@ -126,8 +143,17 @@ export function setSelectedClipSpeed(state: EditState, speed: Speed): EditState 
   return setClipSpeed(state, state.selectedClipId, speed);
 }
 
+export function setAnnotation(
+  state: EditState,
+  annotation: AnnotationSettings | null,
+): EditState {
+  if (annotation && annotationSettingsError(annotation)) return state;
+  if (annotationSettingsEqual(state.annotation, annotation)) return state;
+  return { ...state, annotation: annotation ? { ...annotation } : null };
+}
+
 export function hasEdits(state: EditState): boolean {
-  return !(
+  return state.annotation !== null || !(
     state.clips.length === 1 &&
     state.clips[0].sourceStartUs === 0 &&
     state.clips[0].sourceEndUs === state.sourceDurationUs &&

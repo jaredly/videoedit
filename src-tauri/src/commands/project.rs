@@ -5,10 +5,11 @@ use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 use crate::media::{
+    annotation::validate_annotation,
     asset,
     error::{CommandError, MediaError},
     executor,
-    model::{ClipInput, LoadedProject, MediaDescriptor, ProjectInfo},
+    model::{AnnotationInput, ClipInput, LoadedProject, MediaDescriptor, ProjectInfo},
     paths::{SourceFingerprint, canonical_source, fingerprint},
     project::{self, ProjectData},
     registry::{AppState, MediaRecord},
@@ -37,6 +38,10 @@ fn prepare_project(path: &Path) -> Result<PreparedProject, MediaError> {
     }
     validate_project_clips(&data.clips, metadata.duration_us)
         .map_err(|error| MediaError::InvalidProject(error.to_string()))?;
+    if let Some(annotation) = &data.annotation {
+        validate_annotation(annotation, metadata.width, metadata.height)
+            .map_err(|error| MediaError::InvalidProject(error.to_string()))?;
+    }
     let committed_fingerprint = fingerprint(&source_path)?;
     if committed_fingerprint != data.source_fingerprint {
         return Err(MediaError::SourceChanged);
@@ -52,6 +57,7 @@ fn prepare_project(path: &Path) -> Result<PreparedProject, MediaError> {
             media: descriptor,
             project: ProjectInfo::new(project_path),
             clips: data.clips,
+            annotation: data.annotation,
         },
     })
 }
@@ -59,6 +65,7 @@ fn prepare_project(path: &Path) -> Result<PreparedProject, MediaError> {
 fn write_project_for_record(
     record: &MediaRecord,
     clips: Vec<ClipInput>,
+    annotation: Option<AnnotationInput>,
     destination: &Path,
 ) -> Result<ProjectInfo, MediaError> {
     if fingerprint(&record.path)? != record.fingerprint {
@@ -66,6 +73,14 @@ fn write_project_for_record(
     }
     validate_project_clips(&clips, record.descriptor.duration_us)
         .map_err(|error| MediaError::InvalidProject(error.to_string()))?;
+    if let Some(annotation) = &annotation {
+        validate_annotation(
+            annotation,
+            record.descriptor.width,
+            record.descriptor.height,
+        )
+        .map_err(|error| MediaError::InvalidProject(error.to_string()))?;
+    }
     let saved_path = project::save_project(
         destination,
         &ProjectData {
@@ -73,6 +88,7 @@ fn write_project_for_record(
             source_fingerprint: record.fingerprint.clone(),
             source_duration_us: record.descriptor.duration_us,
             clips,
+            annotation,
         },
     )?;
     Ok(ProjectInfo::new(saved_path))
@@ -120,6 +136,7 @@ pub async fn save_project(
     state: State<'_, AppState>,
     media_id: String,
     clips: Vec<ClipInput>,
+    annotation: Option<AnnotationInput>,
 ) -> Result<Option<ProjectInfo>, CommandError> {
     let record = state
         .registry
@@ -153,7 +170,7 @@ pub async fn save_project(
                 .into_path()
                 .map_err(|error| MediaError::InvalidProject(error.to_string()))?
         };
-        write_project_for_record(&record, clips, &destination).map(Some)
+        write_project_for_record(&record, clips, annotation, &destination).map(Some)
     })();
 
     let project_path = result
@@ -204,14 +221,14 @@ mod tests {
             source_end_us: metadata.duration_us,
             speed: 1.25,
         }];
-        write_project_for_record(&record, clips.clone(), &project_path).unwrap();
+        write_project_for_record(&record, clips.clone(), None, &project_path).unwrap();
 
         let prepared = prepare_project(&project_path).unwrap();
         assert_eq!(prepared.source_path, source);
         assert_eq!(prepared.loaded.clips, clips);
         assert_eq!(prepared.loaded.media.duration_us, metadata.duration_us);
 
-        write_project_for_record(&record, vec![], &project_path).unwrap();
+        write_project_for_record(&record, vec![], None, &project_path).unwrap();
         assert!(
             prepare_project(&project_path)
                 .unwrap()
@@ -232,7 +249,7 @@ mod tests {
             Err(MediaError::SourceChanged)
         ));
         assert!(matches!(
-            write_project_for_record(&record, vec![], &project_path),
+            write_project_for_record(&record, vec![], None, &project_path),
             Err(MediaError::SourceChanged)
         ));
         assert_eq!(fs::read(&project_path).unwrap(), last_valid_project);

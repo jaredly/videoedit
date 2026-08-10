@@ -2,6 +2,8 @@ import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type {
+  AnnotationFontOption,
+  AnnotationSettings,
   Clip,
   ExportProgress,
   LoadedProject,
@@ -20,10 +22,20 @@ export type ExportStarted = { exportId: string };
 export interface MediaClient {
   openMedia(): Promise<MediaDescriptor | null>;
   openProject(): Promise<LoadedProject | null>;
-  saveProject(mediaId: string, clips: Clip[]): Promise<ProjectInfo | null>;
+  saveProject(
+    mediaId: string,
+    clips: Clip[],
+    annotation: AnnotationSettings | null,
+  ): Promise<ProjectInfo | null>;
+  listAnnotationFonts(): Promise<AnnotationFontOption[]>;
   preparePreview(mediaId: string): Promise<PreviewPreparation>;
   chooseExportPath(mediaId: string): Promise<string | null>;
-  startExport(mediaId: string, clips: Clip[], destination: string): Promise<ExportStarted>;
+  startExport(
+    mediaId: string,
+    clips: Clip[],
+    annotation: AnnotationSettings | null,
+    destination: string,
+  ): Promise<ExportStarted>;
   cancelExport(exportId: string): Promise<void>;
   onExportProgress(listener: (event: ExportProgress) => void): Promise<() => void>;
   onPreviewProgress(listener: (event: ExportProgress) => void): Promise<() => void>;
@@ -35,6 +47,14 @@ function requireTauri(): void {
   if (!isTauri()) throw new Error("VideoEdit media commands require the macOS desktop app.");
 }
 
+let nativeAnnotationFonts: Promise<AnnotationFontOption[]> | null = null;
+
+export const FALLBACK_ANNOTATION_FONTS: AnnotationFontOption[] = [
+  { family: "Helvetica", supportsBold: true },
+  { family: "Menlo", supportsBold: true },
+  { family: "Georgia", supportsBold: true },
+];
+
 export const nativeMediaClient: MediaClient = {
   async openMedia() {
     requireTauri();
@@ -44,9 +64,18 @@ export const nativeMediaClient: MediaClient = {
     requireTauri();
     return invoke<LoadedProject | null>("open_project");
   },
-  async saveProject(mediaId, clips) {
+  async saveProject(mediaId, clips, annotation) {
     requireTauri();
-    return invoke<ProjectInfo | null>("save_project", { mediaId, clips });
+    return invoke<ProjectInfo | null>("save_project", { mediaId, clips, annotation });
+  },
+  async listAnnotationFonts() {
+    requireTauri();
+    nativeAnnotationFonts ??= invoke<AnnotationFontOption[]>("list_annotation_fonts")
+      .catch((error) => {
+        nativeAnnotationFonts = null;
+        throw error;
+      });
+    return nativeAnnotationFonts;
   },
   async preparePreview(mediaId) {
     requireTauri();
@@ -56,9 +85,9 @@ export const nativeMediaClient: MediaClient = {
     requireTauri();
     return invoke<string | null>("choose_export_path", { mediaId });
   },
-  async startExport(mediaId, clips, destination) {
+  async startExport(mediaId, clips, annotation, destination) {
     requireTauri();
-    return invoke<ExportStarted>("start_export", { mediaId, clips, destination });
+    return invoke<ExportStarted>("start_export", { mediaId, clips, annotation, destination });
   },
   async cancelExport(exportId) {
     requireTauri();
@@ -85,7 +114,11 @@ export function mediaClientForEnvironment(): MediaClient {
   if (isTauri() || !new URLSearchParams(window.location.search).has("demo")) return nativeMediaClient;
   const exportListeners = new Set<(event: ExportProgress) => void>();
   let mediaSequence = 0;
-  let savedProject: { project: ProjectInfo; clips: Clip[] } | null = null;
+  let savedProject: {
+    project: ProjectInfo;
+    clips: Clip[];
+    annotation: AnnotationSettings | null;
+  } | null = null;
   const demoMedia = (): MediaDescriptor => ({
     mediaId: `demo-media-${++mediaSequence}`,
     name: "color-bars.mp4",
@@ -105,15 +138,23 @@ export function mediaClientForEnvironment(): MediaClient {
         media: demoMedia(),
         project: savedProject.project,
         clips: savedProject.clips.map((clip) => ({ ...clip })),
+        annotation: savedProject.annotation ? { ...savedProject.annotation } : null,
       };
     },
-    async saveProject(_mediaId, clips) {
+    async saveProject(_mediaId, clips, annotation) {
       const project = { name: "color-bars.videoedit", path: "/tmp/color-bars.videoedit" };
-      savedProject = { project, clips: clips.map((clip) => ({ ...clip })) };
+      savedProject = {
+        project,
+        clips: clips.map((clip) => ({ ...clip })),
+        annotation: annotation ? { ...annotation } : null,
+      };
       return project;
     },
+    async listAnnotationFonts() {
+      return FALLBACK_ANNOTATION_FONTS.map((font) => ({ ...font }));
+    },
     async preparePreview() {
-      return { exportId: null, previewPath: "/src-tauri/tests/fixtures/color-bars.mp4" };
+      return { exportId: null, previewPath: "/src-tauri/tests/fixtures/color-bars.mp4?proxy=1" };
     },
     async chooseExportPath() {
       return "/tmp/color-bars-edited.mp4";

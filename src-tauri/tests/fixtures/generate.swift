@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -10,7 +11,11 @@ enum FixtureError: Error {
     case writerFailed(String)
 }
 
-func writeFixture(to url: URL, fileType: AVFileType) throws {
+func writeFixture(
+    to url: URL,
+    fileType: AVFileType,
+    preferredTransform: CGAffineTransform = .identity
+) throws {
     try? FileManager.default.removeItem(at: url)
     let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
     let input = AVAssetWriterInput(
@@ -21,6 +26,7 @@ func writeFixture(to url: URL, fileType: AVFileType) throws {
             AVVideoHeightKey: 180,
         ]
     )
+    input.transform = preferredTransform
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(
         assetWriterInput: input,
         sourcePixelBufferAttributes: [
@@ -128,6 +134,11 @@ let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true
 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 try writeFixture(to: directory.appendingPathComponent("color-bars.mp4"), fileType: .mp4)
 try writeFixture(to: directory.appendingPathComponent("color-bars.mov"), fileType: .mov)
+try writeFixture(
+    to: directory.appendingPathComponent("color-bars-portrait.mp4"),
+    fileType: .mp4,
+    preferredTransform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 180, ty: 0)
+)
 let tone = directory.appendingPathComponent("tone.caf")
 try writeTone(to: tone)
 try combine(

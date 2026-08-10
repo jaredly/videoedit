@@ -12,8 +12,9 @@ use std::{
 };
 
 use super::{
+    annotation,
     error::MediaError,
-    model::ClipInput,
+    model::{AnnotationInput, ClipInput},
     paths::temporary_destination,
     validate::{MAX_AUDIO_SPEED, clip_output_duration_us},
 };
@@ -28,6 +29,7 @@ pub enum ExportOutcome {
 pub fn export_media<F>(
     source: &Path,
     clips: &[ClipInput],
+    annotation_settings: Option<&AnnotationInput>,
     destination: &Path,
     export_id: &str,
     cancel: Arc<AtomicBool>,
@@ -44,6 +46,8 @@ where
         AVMediaTypeAudio, AVMediaTypeVideo, AVMutableAudioMix, AVMutableAudioMixInputParameters,
         AVMutableComposition, AVURLAsset,
     };
+    use objc2_core_foundation::{CGPoint, CGRect};
+    use objc2_core_graphics::CGRectApplyAffineTransform;
     use objc2_core_media::{CMTime, CMTimeRange};
     use objc2_foundation::{NSArray, NSError, NSString, NSURL};
 
@@ -88,8 +92,6 @@ where
                 .ok_or_else(|| {
                     MediaError::Native("could not create a video composition track".into())
                 })?;
-        unsafe { video_target.setPreferredTransform(video_source.preferredTransform()) };
-
         let audio_target = if audio_source.is_some()
             && clips.iter().any(|clip| clip.speed <= MAX_AUDIO_SPEED)
         {
@@ -102,6 +104,30 @@ where
         } else {
             None
         };
+        let preferred_transform = unsafe { video_source.preferredTransform() };
+        let natural_size = unsafe { video_source.naturalSize() };
+        let oriented_bounds = CGRectApplyAffineTransform(
+            CGRect::new(CGPoint::ZERO, natural_size),
+            preferred_transform,
+        );
+        let oriented_size = objc2_core_foundation::CGSize::new(
+            oriented_bounds.size.width.abs(),
+            oriented_bounds.size.height.abs(),
+        );
+        if !oriented_size.width.is_finite()
+            || !oriented_size.height.is_finite()
+            || oriented_size.width <= 0.0
+            || oriented_size.height <= 0.0
+        {
+            return Err(MediaError::InvalidInput(
+                "the source video transform produces invalid dimensions".into(),
+            ));
+        }
+        unsafe {
+            video_target.setPreferredTransform(preferred_transform);
+            composition.setNaturalSize(oriented_size);
+        }
+
         let (audio_mix, audio_parameters) = if let Some(audio_target) = &audio_target {
             let parameters = unsafe {
                 AVMutableAudioMixInputParameters::audioMixInputParametersWithTrack(Some(
@@ -255,6 +281,11 @@ where
             ));
         }
         let output_url = NSURL::fileURLWithPath(&NSString::from_str(&temp_string));
+        let annotation_video_composition = annotation_settings
+            .map(|settings| {
+                annotation::build_video_composition(&composition, settings, clips, output_cursor_us)
+            })
+            .transpose()?;
         unsafe {
             session.setOutputURL(Some(&output_url));
             session.setOutputFileType(Some(file_type));
@@ -264,6 +295,9 @@ where
             }
             if let Some(algorithm) = AVAudioTimePitchAlgorithmSpectral {
                 session.setAudioTimePitchAlgorithm(algorithm);
+            }
+            if let Some(video_composition) = &annotation_video_composition {
+                session.setVideoComposition(Some(&video_composition.video_composition));
             }
         }
 
@@ -332,6 +366,7 @@ where
 pub fn export_media<F>(
     _source: &Path,
     _clips: &[ClipInput],
+    _annotation_settings: Option<&AnnotationInput>,
     _destination: &Path,
     _export_id: &str,
     _cancel: Arc<AtomicBool>,
@@ -398,7 +433,10 @@ pub fn prune_preview_cache(directory: &Path, max_age: Duration) -> Result<usize,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::{asset, model::ClipInput};
+    use crate::media::{
+        asset,
+        model::{AnnotationInput, AnnotationPosition, ClipInput},
+    };
     use std::sync::atomic::AtomicBool;
 
     #[cfg(target_os = "macos")]
@@ -421,6 +459,80 @@ mod tests {
                 (unsafe { CMTimeGetSeconds(range.duration) } * 1_000_000.0).round() as i64;
             Some((start_us, duration_us))
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    struct FramePixels {
+        width: usize,
+        height: usize,
+        bytes_per_row: usize,
+        bytes: Vec<u8>,
+    }
+
+    #[cfg(target_os = "macos")]
+    fn frame_pixels(path: &Path, time_us: i64) -> FramePixels {
+        use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
+        use objc2_core_graphics::{CGDataProvider, CGImage};
+        use objc2_core_media::CMTime;
+        use objc2_foundation::{NSString, NSURL};
+
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap()));
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
+        unsafe { generator.setAppliesPreferredTrackTransform(true) };
+        let image = unsafe {
+            generator.copyCGImageAtTime_actualTime_error(
+                CMTime::new(time_us, 1_000_000),
+                std::ptr::null_mut(),
+            )
+        }
+        .unwrap();
+        assert_eq!(CGImage::bits_per_component(Some(&image)), 8);
+        assert_eq!(CGImage::bits_per_pixel(Some(&image)), 32);
+        let provider = CGImage::data_provider(Some(&image)).unwrap();
+        let data = CGDataProvider::data(Some(&provider)).unwrap();
+        FramePixels {
+            width: CGImage::width(Some(&image)),
+            height: CGImage::height(Some(&image)),
+            bytes_per_row: CGImage::bytes_per_row(Some(&image)),
+            bytes: unsafe { data.as_bytes_unchecked() }.to_vec(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn changed_pixels(
+        baseline: &FramePixels,
+        annotated: &FramePixels,
+        expected: impl Fn(usize, usize) -> bool,
+    ) -> (usize, usize, Vec<bool>) {
+        assert_eq!(
+            (baseline.width, baseline.height),
+            (annotated.width, annotated.height)
+        );
+        let mut inside = 0;
+        let mut outside = 0;
+        let mut mask = vec![false; baseline.width * baseline.height];
+        for y in 0..baseline.height {
+            for x in 0..baseline.width {
+                let offset = y * baseline.bytes_per_row + x * 4;
+                let delta: u16 = (0..3)
+                    .map(|component| {
+                        baseline.bytes[offset + component]
+                            .abs_diff(annotated.bytes[offset + component])
+                            as u16
+                    })
+                    .sum();
+                if delta > 80 {
+                    mask[y * baseline.width + x] = true;
+                    if expected(x, y) {
+                        inside += 1;
+                    } else {
+                        outside += 1;
+                    }
+                }
+            }
+        }
+        (inside, outside, mask)
     }
 
     #[test]
@@ -481,6 +593,7 @@ mod tests {
         let outcome = export_media(
             &fixture,
             &clips,
+            None,
             &destination,
             "integration",
             Arc::new(AtomicBool::new(false)),
@@ -491,6 +604,107 @@ mod tests {
         let exported = asset::inspect(&destination).unwrap();
         assert!((exported.duration_us - 2_000_000).abs() < 120_000);
         assert_eq!((exported.width, exported.height), (320, 180));
+
+        let annotated_destination = output_dir.path().join("annotated video.mp4");
+        let annotation = AnnotationInput {
+            font_family: "Helvetica".into(),
+            font_size_px: 22,
+            color: "#ffffff".into(),
+            bold: true,
+            position: AnnotationPosition::TopLeft,
+            margin_px: 8,
+        };
+        let outcome = export_media(
+            &fixture,
+            &clips,
+            Some(&annotation),
+            &annotated_destination,
+            "annotated-integration",
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ExportOutcome::Completed);
+        let annotated = asset::inspect(&annotated_destination).unwrap();
+        assert!((annotated.duration_us - 2_000_000).abs() < 120_000);
+        assert_eq!((annotated.width, annotated.height), (320, 180));
+        let mut annotation_masks = Vec::new();
+        for time_us in [500_000, 1_250_000] {
+            let baseline = frame_pixels(&destination, time_us);
+            let annotated = frame_pixels(&annotated_destination, time_us);
+            let (inside, outside, mask) =
+                changed_pixels(&baseline, &annotated, |x, y| x < 260 && y < 64);
+            assert!(
+                inside > 40,
+                "expected visible annotation pixels at {time_us}us; inside={inside}, outside={outside}"
+            );
+            assert!(
+                outside < 16,
+                "annotation pixels escaped the expected region at {time_us}us: {outside}"
+            );
+            annotation_masks.push(mask);
+        }
+        let changed_shape_pixels = annotation_masks[0]
+            .iter()
+            .zip(&annotation_masks[1])
+            .filter(|(left, right)| left != right)
+            .count();
+        assert!(
+            changed_shape_pixels > 30,
+            "expected the burned-in label to change across the speed/timestamp boundary"
+        );
+
+        let portrait_fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/color-bars-portrait.mp4");
+        let portrait_source = asset::inspect(&portrait_fixture).unwrap();
+        assert_eq!((portrait_source.width, portrait_source.height), (180, 320));
+        let portrait_clips = [ClipInput {
+            id: "portrait".into(),
+            source_start_us: 0,
+            source_end_us: portrait_source.duration_us,
+            speed: 1.0,
+        }];
+        let portrait_baseline = output_dir.path().join("portrait baseline.mp4");
+        export_media(
+            &portrait_fixture,
+            &portrait_clips,
+            None,
+            &portrait_baseline,
+            "portrait-baseline",
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        let portrait_destination = output_dir.path().join("portrait annotated.mp4");
+        let portrait_annotation = AnnotationInput {
+            position: AnnotationPosition::BottomRight,
+            ..annotation.clone()
+        };
+        export_media(
+            &portrait_fixture,
+            &portrait_clips,
+            Some(&portrait_annotation),
+            &portrait_destination,
+            "portrait-annotated",
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        let portrait_export = asset::inspect(&portrait_destination).unwrap();
+        assert_eq!((portrait_export.width, portrait_export.height), (180, 320));
+        let (inside, outside, _) = changed_pixels(
+            &frame_pixels(&portrait_baseline, 500_000),
+            &frame_pixels(&portrait_destination, 500_000),
+            |_, y| y >= 256,
+        );
+        assert!(
+            inside > 40,
+            "expected portrait annotation pixels near the bottom edge"
+        );
+        assert!(
+            outside < 16,
+            "portrait annotation escaped its bottom region: {outside}"
+        );
 
         let audio_fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/color-bars-audio.mp4");
@@ -510,6 +724,7 @@ mod tests {
                 source_end_us: 4_000_000,
                 speed: 1.5,
             }],
+            Some(&annotation),
             &audio_destination,
             "audio-integration",
             Arc::new(AtomicBool::new(false)),
@@ -530,6 +745,7 @@ mod tests {
                 source_end_us: 4_000_000,
                 speed: 8.0,
             }],
+            None,
             &cutoff_destination,
             "cutoff-speed-integration",
             Arc::new(AtomicBool::new(false)),
@@ -550,6 +766,7 @@ mod tests {
                 source_end_us: 4_000_000,
                 speed: 32.0,
             }],
+            None,
             &max_speed_destination,
             "max-speed-integration",
             Arc::new(AtomicBool::new(false)),
@@ -565,6 +782,32 @@ mod tests {
             exported.duration_us
         );
 
+        let preserved_destination = output_dir.path().join("preserved after failure.mp4");
+        fs::write(&preserved_destination, b"prior export").unwrap();
+        let missing_font = AnnotationInput {
+            font_family: "VideoEdit Missing Font Family".into(),
+            ..annotation.clone()
+        };
+        assert!(
+            export_media(
+                &fixture,
+                &clips,
+                Some(&missing_font),
+                &preserved_destination,
+                "missing-font",
+                Arc::new(AtomicBool::new(false)),
+                |_| {},
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&preserved_destination).unwrap(), b"prior export");
+        assert!(
+            !output_dir
+                .path()
+                .join(".preserved after failure.videoedit-missing-font.mp4")
+                .exists()
+        );
+
         // Run cancellation last because AVFoundation can report it before the
         // hardware encoder service is fully idle.
         let output_dir = tempfile::tempdir().unwrap();
@@ -578,6 +821,7 @@ mod tests {
                 source_end_us: 4_000_000,
                 speed: 1.0,
             }],
+            Some(&annotation),
             &destination,
             "cancel-integration",
             cancelled,
@@ -621,6 +865,7 @@ mod tests {
         let outcome = export_media(
             &fixture,
             &clips,
+            None,
             &destination,
             "mixed-audio-isolation",
             Arc::new(AtomicBool::new(false)),

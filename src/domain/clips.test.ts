@@ -5,7 +5,8 @@ import {
   createRestoredState,
   deleteSelectedClip,
   hasEdits,
-  persistentClipSnapshot,
+  persistentEditSnapshot,
+  setAnnotation,
   setClipSpeed,
   setSelectedClipSpeed,
   splitClip,
@@ -51,16 +52,19 @@ describe("clip edits", () => {
     expect(restored).toEqual({
       sourceDurationUs: 1_000_000,
       clips,
+      annotation: null,
       selectedClipId: "first",
     });
     expect(restored.clips).not.toBe(clips);
-    expect(persistentClipSnapshot(restored.clips)).toBe(persistentClipSnapshot(clips));
-    expect(persistentClipSnapshot({ ...restored, selectedClipId: "last" }.clips))
-      .toBe(persistentClipSnapshot(restored.clips));
+    expect(persistentEditSnapshot(restored.clips, restored.annotation))
+      .toBe(persistentEditSnapshot(clips, null));
+    expect(persistentEditSnapshot({ ...restored, selectedClipId: "last" }.clips, restored.annotation))
+      .toBe(persistentEditSnapshot(restored.clips, restored.annotation));
 
     expect(createRestoredState(1_000_000, [])).toEqual({
       sourceDurationUs: 1_000_000,
       clips: [],
+      annotation: null,
       selectedClipId: null,
     });
     expect(() => createRestoredState(1_000_000, [
@@ -80,9 +84,30 @@ describe("clip edits", () => {
     expect(setSelectedClipSpeed(initial, 1)).toBe(initial);
   });
 
+  it("adds, replaces, removes, and snapshots annotation settings", () => {
+    const initial = createInitialState(8_000_000, () => "whole");
+    const annotation = {
+      fontFamily: "Helvetica",
+      fontSizePx: 48,
+      color: "#ffffff",
+      bold: true,
+      position: "bottom-right" as const,
+      marginPx: 32,
+    };
+    const annotated = setAnnotation(initial, annotation);
+    expect(annotated.annotation).toEqual(annotation);
+    expect(annotated.annotation).not.toBe(annotation);
+    expect(hasEdits(annotated)).toBe(true);
+    expect(setAnnotation(annotated, { ...annotation })).toBe(annotated);
+    expect(persistentEditSnapshot(initial.clips, initial.annotation))
+      .not.toBe(persistentEditSnapshot(annotated.clips, annotated.annotation));
+    expect(setAnnotation(annotated, null).annotation).toBeNull();
+  });
+
   it("rejects malformed ranges, ordering, speed, selection, and IDs", () => {
     const errors = validateEditState({
       sourceDurationUs: 1_000_000,
+      annotation: null,
       selectedClipId: "missing",
       clips: [
         { id: "same", sourceStartUs: 500_000, sourceEndUs: 900_000, speed: 1 },
@@ -107,7 +132,9 @@ describe("time mapping", () => {
   it("maps exact output boundaries to the following clip", () => {
     expect(outputToSource(clips, 2_000_000)?.clip.id).toBe("b");
     expect(outputToSource(clips, 2_000_000)?.sourceTimeUs).toBe(4_000_000);
+    expect(outputToSource(clips, 2_000_000)?.retainedTimeUs).toBe(2_000_000);
     expect(outputToSource(clips, 5_000_000)?.sourceTimeUs).toBe(13_000_000);
+    expect(outputToSource(clips, 5_000_000)?.retainedTimeUs).toBe(10_000_000);
   });
 
   it("round-trips retained source times", () => {

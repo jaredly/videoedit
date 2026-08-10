@@ -1,4 +1,5 @@
 import {
+  Captions,
   Download,
   FileVideo,
   FolderOpen,
@@ -17,10 +18,13 @@ type Props = {
   canUndo: boolean;
   canRedo: boolean;
   canSave: boolean;
+  canAnnotate: boolean;
+  hasAnnotation: boolean;
   canExport: boolean;
   onOpenVideo: () => void;
   onOpenProject: () => void;
   onSave: () => void;
+  onAnnotation: (trigger: HTMLButtonElement) => void;
   onUndo: () => void;
   onRedo: () => void;
   onExport: () => void;
@@ -68,6 +72,16 @@ export function EditorToolbar(props: Props) {
       </button>
       <button className="toolbar-button" onClick={props.onRedo} disabled={!props.canRedo} title="Redo" aria-label="Redo">
         <Redo2 size={17} />
+      </button>
+      <button
+        className={`toolbar-button${props.hasAnnotation ? " active" : ""}`}
+        onClick={(event) => props.onAnnotation(event.currentTarget)}
+        disabled={!props.canAnnotate}
+        title={props.hasAnnotation ? "Edit annotation" : "Add annotation"}
+        aria-label={props.hasAnnotation ? "Edit annotation" : "Add annotation"}
+        aria-pressed={props.hasAnnotation}
+      >
+        <Captions size={17} />
       </button>
       <div className="file-title" title={title}>{title}</div>
       <button className="primary-button" onClick={props.onExport} disabled={!props.canExport}>

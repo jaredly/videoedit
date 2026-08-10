@@ -18,6 +18,7 @@ pub fn run() {
             commands::media::prepare_preview,
             commands::media::choose_export_path,
             commands::media::start_export,
+            commands::media::list_annotation_fonts,
             commands::media::cancel_export,
             commands::project::open_project,
             commands::project::save_project,
