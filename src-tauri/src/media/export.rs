@@ -535,6 +535,38 @@ mod tests {
         (inside, outside, mask)
     }
 
+    #[cfg(target_os = "macos")]
+    fn foreground_pixels(
+        frame: &FramePixels,
+        expected: impl Fn(usize, usize) -> bool,
+    ) -> (usize, usize, Vec<bool>) {
+        let background_offset = (frame.height - 1) * frame.bytes_per_row + (frame.width - 1) * 4;
+        let mut inside = 0;
+        let mut outside = 0;
+        let mut mask = vec![false; frame.width * frame.height];
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                let offset = y * frame.bytes_per_row + x * 4;
+                let delta: u16 = (0..3)
+                    .map(|component| {
+                        frame.bytes[offset + component]
+                            .abs_diff(frame.bytes[background_offset + component])
+                            as u16
+                    })
+                    .sum();
+                if delta > 80 {
+                    mask[y * frame.width + x] = true;
+                    if expected(x, y) {
+                        inside += 1;
+                    } else {
+                        outside += 1;
+                    }
+                }
+            }
+        }
+        (inside, outside, mask)
+    }
+
     #[test]
     fn abandoned_temporary_exports_are_removed_without_touching_other_files() {
         let directory = tempfile::tempdir().unwrap();
@@ -557,6 +589,72 @@ mod tests {
             0
         );
         assert!(directory.path().join("preview.mp4").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn avfoundation_export_preserves_large_annotation_cue_sequences() {
+        let _native_test = crate::media::NATIVE_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/color-bars.mp4");
+        let output_dir = tempfile::tempdir().unwrap();
+        let annotated_destination = output_dir.path().join("large cue annotated.mp4");
+        let clips: Vec<_> = (0..100)
+            .map(|index| ClipInput {
+                id: format!("clip-{index}"),
+                source_start_us: 0,
+                source_end_us: 4_000_000,
+                speed: 16.0,
+            })
+            .collect();
+        let annotation = AnnotationInput {
+            font_family: "Helvetica".into(),
+            font_size_px: 22,
+            color: "#ffffff".into(),
+            bold: true,
+            position: AnnotationPosition::TopLeft,
+            margin_px: 8,
+        };
+
+        export_media(
+            &fixture,
+            &clips,
+            Some(&annotation),
+            &annotated_destination,
+            "large-cue-annotated",
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+
+        let masks: Vec<_> = [500_000, 1_500_000]
+            .into_iter()
+            .map(|time_us| {
+                let (inside, outside, mask) = foreground_pixels(
+                    &frame_pixels(&annotated_destination, time_us),
+                    |x, y| x < 260 && y < 64,
+                );
+                assert!(
+                    inside > 40,
+                    "expected a visible intermediate label at {time_us}us; inside={inside}, outside={outside}"
+                );
+                assert!(
+                    outside < 16,
+                    "intermediate label escaped its region at {time_us}us: {outside}"
+                );
+                mask
+            })
+            .collect();
+        let changed_shape_pixels = masks[0]
+            .iter()
+            .zip(&masks[1])
+            .filter(|(left, right)| left != right)
+            .count();
+        assert!(
+            changed_shape_pixels > 30,
+            "expected intermediate labels to remain distinct in a large cue sequence"
+        );
     }
 
     #[cfg(target_os = "macos")]

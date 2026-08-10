@@ -12,6 +12,8 @@ use objc2_core_text::CTFont;
 pub const MIN_FONT_SIZE_PX: i64 = 8;
 pub const MAX_FONT_SIZE_PX: i64 = 512;
 const MAX_FONT_FAMILY_LENGTH: usize = 160;
+#[cfg(target_os = "macos")]
+const MAX_CUES_PER_ANIMATION: usize = 16;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnnotationCue {
@@ -25,13 +27,15 @@ pub struct AnnotationVideoComposition {
     _font: objc2_core_foundation::CFRetained<objc2_core_text::CTFont>,
     _parent_layer: objc2::rc::Retained<objc2_quartz_core::CALayer>,
     _video_layer: objc2::rc::Retained<objc2_quartz_core::CALayer>,
-    _text_layer: objc2::rc::Retained<objc2_quartz_core::CATextLayer>,
-    _animation: objc2::rc::Retained<objc2_quartz_core::CAKeyframeAnimation>,
+    _text_layers: Vec<objc2::rc::Retained<objc2_quartz_core::CATextLayer>>,
+    _string_animations: Vec<objc2::rc::Retained<objc2_quartz_core::CAKeyframeAnimation>>,
+    _visibility_animations: Vec<objc2::rc::Retained<objc2_quartz_core::CABasicAnimation>>,
     _tool: objc2::rc::Retained<objc2_av_foundation::AVVideoCompositionCoreAnimationTool>,
     _color: objc2_core_foundation::CFRetained<objc2_core_graphics::CGColor>,
     _shadow: objc2_core_foundation::CFRetained<objc2_core_graphics::CGColor>,
-    _values: objc2::rc::Retained<objc2_foundation::NSArray>,
-    _key_times: objc2::rc::Retained<objc2_foundation::NSArray<objc2_foundation::NSNumber>>,
+    _visible_value: objc2::rc::Retained<objc2::runtime::AnyObject>,
+    _values: Vec<objc2::rc::Retained<objc2_foundation::NSArray>>,
+    _key_times: Vec<objc2::rc::Retained<objc2_foundation::NSArray<objc2_foundation::NSNumber>>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -281,9 +285,9 @@ pub fn build_video_composition(
     use objc2_core_graphics::CGColor;
     use objc2_foundation::{NSArray, NSNumber, NSString};
     use objc2_quartz_core::{
-        CAKeyframeAnimation, CALayer, CAMediaTiming, CATextLayer, CATransaction,
+        CABasicAnimation, CAKeyframeAnimation, CALayer, CAMediaTiming, CATextLayer, CATransaction,
         kCAAlignmentCenter, kCAAlignmentLeft, kCAAlignmentRight, kCAAnimationDiscrete,
-        kCAFillModeBoth, kCATruncationEnd,
+        kCAFillModeRemoved, kCATruncationEnd,
     };
 
     if duration_us <= 0 {
@@ -369,53 +373,94 @@ pub fn build_video_composition(
         }
         _ => (render_size.height - text_height) / 2.0,
     };
-    let text_layer = CATextLayer::layer();
-    text_layer.setFrame(CGRect::new(
-        CGPoint::new(text_x.max(0.0), text_y.max(0.0)),
-        CGSize::new(text_width.max(1.0), text_height.max(1.0)),
-    ));
-    text_layer.setContentsScale(1.0);
-    text_layer.setWrapped(false);
-    text_layer.setTruncationMode(unsafe { kCATruncationEnd });
-    text_layer.setAlignmentMode(horizontal);
-    text_layer.setFontSize(font_size);
-    unsafe { text_layer.setFont(Some((*font).as_ref())) };
-    text_layer.setForegroundColor(Some(&color));
-    text_layer.setShadowColor(Some(&shadow));
-    text_layer.setShadowOpacity(0.85);
-    text_layer.setShadowOffset(CGSize::ZERO);
-    text_layer.setShadowRadius((font_size * 0.09).max(1.0));
-    parent_layer.addSublayer(&text_layer);
+    let chunk_count = cues.len().div_ceil(MAX_CUES_PER_ANIMATION);
+    let mut text_layers = Vec::with_capacity(chunk_count);
+    let mut string_animations = Vec::with_capacity(chunk_count);
+    let mut visibility_animations = Vec::with_capacity(chunk_count);
+    let mut value_arrays = Vec::with_capacity(chunk_count);
+    let mut key_time_arrays = Vec::with_capacity(chunk_count);
+    let visible_value: Retained<AnyObject> = NSNumber::new_f32(1.0).into();
+    for (chunk_index, chunk) in cues.chunks(MAX_CUES_PER_ANIMATION).enumerate() {
+        let start_us = chunk[0].output_time_us;
+        let next_index = (chunk_index + 1) * MAX_CUES_PER_ANIMATION;
+        let end_us = cues
+            .get(next_index)
+            .map_or(duration_us, |cue| cue.output_time_us);
+        let chunk_duration_us = end_us - start_us;
+        let text_layer = CATextLayer::layer();
+        text_layer.setFrame(CGRect::new(
+            CGPoint::new(text_x.max(0.0), text_y.max(0.0)),
+            CGSize::new(text_width.max(1.0), text_height.max(1.0)),
+        ));
+        text_layer.setContentsScale(1.0);
+        text_layer.setWrapped(false);
+        text_layer.setTruncationMode(unsafe { kCATruncationEnd });
+        text_layer.setAlignmentMode(horizontal);
+        text_layer.setFontSize(font_size);
+        unsafe { text_layer.setFont(Some((*font).as_ref())) };
+        text_layer.setForegroundColor(Some(&color));
+        text_layer.setShadowColor(Some(&shadow));
+        text_layer.setShadowOpacity(0.85);
+        text_layer.setShadowOffset(CGSize::ZERO);
+        text_layer.setShadowRadius((font_size * 0.09).max(1.0));
+        text_layer.setOpacity(0.0);
+        let initial_string = NSString::from_str(&chunk[0].label);
+        unsafe { text_layer.setString(Some(&initial_string)) };
+        text_layer.setNeedsDisplay();
+        text_layer.displayIfNeeded();
+        parent_layer.addSublayer(&text_layer);
 
-    let mut values: Vec<Retained<AnyObject>> = cues
-        .iter()
-        .map(|cue| NSString::from_str(&cue.label).into())
-        .collect();
-    let duration_seconds = duration_us as f64 / 1_000_000.0;
-    let mut key_times: Vec<Retained<NSNumber>> = cues
-        .iter()
-        .map(|cue| NSNumber::new_f64(cue.output_time_us as f64 / duration_us as f64))
-        .collect();
-    values.push(NSString::from_str(&cues.last().unwrap().label).into());
-    key_times.push(NSNumber::new_f64(1.0));
-    let initial_string = NSString::from_str(&cues[0].label);
-    let values = NSArray::<AnyObject>::from_retained_slice(&values);
-    let key_times = NSArray::<NSNumber>::from_retained_slice(&key_times);
-    unsafe { text_layer.setString(Some(&initial_string)) };
-    text_layer.setNeedsDisplay();
-    text_layer.displayIfNeeded();
-    let animation = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("string")));
-    unsafe { animation.setValues(Some(&values)) };
-    animation.setKeyTimes(Some(&key_times));
-    animation.setCalculationMode(unsafe { kCAAnimationDiscrete });
-    animation.setBeginTime(unsafe { AVCoreAnimationBeginTimeAtZero });
-    animation.setDuration(duration_seconds);
-    animation.setFillMode(unsafe { kCAFillModeBoth });
-    animation.setRemovedOnCompletion(false);
-    text_layer.addAnimation_forKey(
-        &animation,
-        Some(&NSString::from_str("videoedit-annotation")),
-    );
+        let mut values: Vec<Retained<AnyObject>> = chunk
+            .iter()
+            .map(|cue| NSString::from_str(&cue.label).into())
+            .collect();
+        let mut key_times: Vec<Retained<NSNumber>> = chunk
+            .iter()
+            .map(|cue| {
+                NSNumber::new_f64((cue.output_time_us - start_us) as f64 / chunk_duration_us as f64)
+            })
+            .collect();
+        values.push(NSString::from_str(&chunk.last().unwrap().label).into());
+        key_times.push(NSNumber::new_f64(1.0));
+        let values = NSArray::<AnyObject>::from_retained_slice(&values);
+        let key_times = NSArray::<NSNumber>::from_retained_slice(&key_times);
+        let animation =
+            CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("string")));
+        unsafe { animation.setValues(Some(&values)) };
+        animation.setKeyTimes(Some(&key_times));
+        animation.setCalculationMode(unsafe { kCAAnimationDiscrete });
+        animation.setBeginTime(
+            unsafe { AVCoreAnimationBeginTimeAtZero } + start_us as f64 / 1_000_000.0,
+        );
+        animation.setDuration(chunk_duration_us as f64 / 1_000_000.0);
+        animation.setFillMode(unsafe { kCAFillModeRemoved });
+        animation.setRemovedOnCompletion(false);
+        text_layer.addAnimation_forKey(
+            &animation,
+            Some(&NSString::from_str("videoedit-annotation-string")),
+        );
+        let visibility =
+            CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("opacity")));
+        unsafe {
+            visibility.setFromValue(Some(&*visible_value));
+            visibility.setToValue(Some(&*visible_value));
+        }
+        visibility.setBeginTime(
+            unsafe { AVCoreAnimationBeginTimeAtZero } + start_us as f64 / 1_000_000.0,
+        );
+        visibility.setDuration(chunk_duration_us as f64 / 1_000_000.0);
+        visibility.setFillMode(unsafe { kCAFillModeRemoved });
+        visibility.setRemovedOnCompletion(false);
+        text_layer.addAnimation_forKey(
+            &visibility,
+            Some(&NSString::from_str("videoedit-annotation-visibility")),
+        );
+        text_layers.push(text_layer);
+        string_animations.push(animation);
+        visibility_animations.push(visibility);
+        value_arrays.push(values);
+        key_time_arrays.push(key_times);
+    }
     CATransaction::commit();
 
     let tool = unsafe {
@@ -430,13 +475,15 @@ pub fn build_video_composition(
         _font: font,
         _parent_layer: parent_layer,
         _video_layer: video_layer,
-        _text_layer: text_layer,
-        _animation: animation,
+        _text_layers: text_layers,
+        _string_animations: string_animations,
+        _visibility_animations: visibility_animations,
         _tool: tool,
         _color: color,
         _shadow: shadow,
-        _values: values,
-        _key_times: key_times,
+        _visible_value: visible_value,
+        _values: value_arrays,
+        _key_times: key_time_arrays,
     })
 }
 
@@ -653,7 +700,14 @@ mod tests {
             let adapter =
                 build_video_composition(&composition, &settings(), &clips, output_duration_us)
                     .unwrap();
-            assert_eq!(adapter._values.len(), 12 * 60 * 60 + 2);
+            assert_eq!(
+                adapter
+                    ._values
+                    .iter()
+                    .map(|values| values.len() - 1)
+                    .sum::<usize>(),
+                12 * 60 * 60 + 1
+            );
             assert!(
                 started.elapsed() < Duration::from_secs(5),
                 "12-hour annotation layer setup exceeded the five-second practical limit"
