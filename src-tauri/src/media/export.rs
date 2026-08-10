@@ -1,0 +1,445 @@
+#![allow(deprecated)]
+
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, SystemTime},
+};
+
+use super::{
+    error::MediaError, model::ClipInput, paths::temporary_destination,
+    validate::clip_output_duration_us,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExportOutcome {
+    Completed,
+    Cancelled,
+}
+
+#[cfg(target_os = "macos")]
+pub fn export_media<F>(
+    source: &Path,
+    clips: &[ClipInput],
+    destination: &Path,
+    export_id: &str,
+    cancel: Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<ExportOutcome, MediaError>
+where
+    F: FnMut(f32),
+{
+    use block2::RcBlock;
+    use objc2::rc::autoreleasepool;
+    use objc2_av_foundation::{
+        AVAssetExportPresetHighestQuality, AVAssetExportSession, AVAssetExportSessionStatus,
+        AVAudioTimePitchAlgorithmSpectral, AVFileTypeMPEG4, AVMediaTypeAudio, AVMediaTypeVideo,
+        AVMutableComposition, AVURLAsset,
+    };
+    use objc2_core_media::{CMTime, CMTimeRange};
+    use objc2_foundation::{NSError, NSString, NSURL};
+
+    fn describe_error(error: &NSError) -> String {
+        let reason = error
+            .localizedFailureReason()
+            .map(|value| format!(": {value}"))
+            .unwrap_or_default();
+        format!(
+            "{} (domain {}, code {}){reason}",
+            error.localizedDescription(),
+            error.domain(),
+            error.code()
+        )
+    }
+
+    let temp = temporary_destination(destination, export_id)?;
+    let _ = fs::remove_file(&temp);
+    let source_string = source
+        .to_str()
+        .ok_or_else(|| MediaError::InvalidInput("the source path is not valid UTF-8".into()))?
+        .to_owned();
+    let temp_string = temp
+        .to_str()
+        .ok_or_else(|| MediaError::InvalidInput("the export path is not valid UTF-8".into()))?
+        .to_owned();
+
+    let result = autoreleasepool(|_| {
+        let source_url = NSURL::fileURLWithPath(&NSString::from_str(&source_string));
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&source_url, None) };
+        let video_type = unsafe { AVMediaTypeVideo }
+            .ok_or_else(|| MediaError::Native("video media type is unavailable".into()))?;
+        let audio_type = unsafe { AVMediaTypeAudio }
+            .ok_or_else(|| MediaError::Native("audio media type is unavailable".into()))?;
+        let video_source = unsafe { asset.tracksWithMediaType(video_type) }
+            .firstObject()
+            .ok_or_else(|| MediaError::InvalidInput("the source video track is missing".into()))?;
+        let audio_source = unsafe { asset.tracksWithMediaType(audio_type) }.firstObject();
+        let composition = unsafe { AVMutableComposition::composition() };
+        let video_target =
+            unsafe { composition.addMutableTrackWithMediaType_preferredTrackID(video_type, 0) }
+                .ok_or_else(|| {
+                    MediaError::Native("could not create a video composition track".into())
+                })?;
+        let audio_target = if audio_source.is_some() {
+            unsafe { composition.addMutableTrackWithMediaType_preferredTrackID(audio_type, 0) }
+        } else {
+            None
+        };
+        unsafe { video_target.setPreferredTransform(video_source.preferredTransform()) };
+
+        let mut cursor_us = 0_i64;
+        for clip in clips {
+            let source_duration_us = clip.source_end_us - clip.source_start_us;
+            let output_duration_us = clip_output_duration_us(source_duration_us, clip.speed)?;
+            let source_range = unsafe {
+                CMTimeRange::new(
+                    CMTime::new(clip.source_start_us, 1_000_000),
+                    CMTime::new(source_duration_us, 1_000_000),
+                )
+            };
+            let cursor = unsafe { CMTime::new(cursor_us, 1_000_000) };
+            unsafe {
+                video_target.insertTimeRange_ofTrack_atTime_error(
+                    source_range,
+                    &video_source,
+                    cursor,
+                )
+            }
+            .map_err(|error| MediaError::Native(describe_error(&error)))?;
+            if let (Some(audio_source), Some(audio_target)) = (&audio_source, &audio_target) {
+                unsafe {
+                    audio_target.insertTimeRange_ofTrack_atTime_error(
+                        source_range,
+                        audio_source,
+                        cursor,
+                    )
+                }
+                .map_err(|error| MediaError::Native(describe_error(&error)))?;
+            }
+            if output_duration_us != source_duration_us {
+                let inserted =
+                    unsafe { CMTimeRange::new(cursor, CMTime::new(source_duration_us, 1_000_000)) };
+                let scaled = unsafe { CMTime::new(output_duration_us, 1_000_000) };
+                unsafe {
+                    video_target.scaleTimeRange_toDuration(inserted, scaled);
+                    if let Some(audio_target) = &audio_target {
+                        audio_target.scaleTimeRange_toDuration(inserted, scaled);
+                    }
+                }
+            }
+            cursor_us += output_duration_us;
+        }
+
+        let session = unsafe {
+            AVAssetExportSession::exportSessionWithAsset_presetName(
+                &composition,
+                AVAssetExportPresetHighestQuality,
+            )
+        }
+        .ok_or_else(|| {
+            MediaError::Native("the highest-quality export preset is incompatible".into())
+        })?;
+        let file_type = unsafe { AVFileTypeMPEG4 }
+            .ok_or_else(|| MediaError::Native("MPEG-4 export is unavailable".into()))?;
+        if !unsafe { session.supportedFileTypes() }.containsObject(file_type) {
+            return Err(MediaError::Native(
+                "this composition cannot be exported as MPEG-4".into(),
+            ));
+        }
+        let output_url = NSURL::fileURLWithPath(&NSString::from_str(&temp_string));
+        unsafe {
+            session.setOutputURL(Some(&output_url));
+            session.setOutputFileType(Some(file_type));
+            session.setShouldOptimizeForNetworkUse(true);
+            if let Some(algorithm) = AVAudioTimePitchAlgorithmSpectral {
+                session.setAudioTimePitchAlgorithm(algorithm);
+            }
+        }
+
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let completion = RcBlock::new(move || {
+            let _ = finished_tx.send(());
+        });
+        unsafe { session.exportAsynchronouslyWithCompletionHandler(&completion) };
+
+        let mut last_progress = 0.0_f32;
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                unsafe { session.cancelExport() };
+            }
+            let progress = unsafe { session.progress() }
+                .clamp(0.0, 1.0)
+                .max(last_progress);
+            if progress > last_progress {
+                last_progress = progress;
+                on_progress(progress);
+            }
+            if finished_rx.recv_timeout(Duration::from_millis(100)).is_ok() {
+                break;
+            }
+        }
+
+        let status = unsafe { session.status() };
+        if status == AVAssetExportSessionStatus::Completed {
+            Ok(ExportOutcome::Completed)
+        } else if status == AVAssetExportSessionStatus::Cancelled || cancel.load(Ordering::Acquire)
+        {
+            Ok(ExportOutcome::Cancelled)
+        } else {
+            let detail = unsafe { session.error() }
+                .map(|error| describe_error(&error))
+                .unwrap_or_else(|| format!("export ended with native status {}", status.0));
+            Err(MediaError::Native(detail))
+        }
+    });
+
+    match result {
+        Ok(ExportOutcome::Completed) => {
+            if let Err(source) = fs::rename(&temp, destination) {
+                let _ = fs::remove_file(&temp);
+                return Err(MediaError::Io {
+                    action: "install completed export",
+                    path: destination.to_path_buf(),
+                    source,
+                });
+            }
+            on_progress(1.0);
+            Ok(ExportOutcome::Completed)
+        }
+        Ok(ExportOutcome::Cancelled) => {
+            let _ = fs::remove_file(&temp);
+            Ok(ExportOutcome::Cancelled)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            Err(error)
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn export_media<F>(
+    _source: &Path,
+    _clips: &[ClipInput],
+    _destination: &Path,
+    _export_id: &str,
+    _cancel: Arc<AtomicBool>,
+    _on_progress: F,
+) -> Result<ExportOutcome, MediaError>
+where
+    F: FnMut(f32),
+{
+    Err(MediaError::UnsupportedPlatform)
+}
+
+pub fn remove_abandoned_export_files(directory: &Path) -> Result<usize, MediaError> {
+    let mut removed = 0;
+    let entries = fs::read_dir(directory).map_err(|source| MediaError::Io {
+        action: "scan export directory",
+        path: directory.to_path_buf(),
+        source,
+    })?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if name.starts_with('.')
+            && name.contains(".videoedit-")
+            && name.ends_with(".mp4")
+            && fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+pub fn prune_preview_cache(directory: &Path, max_age: Duration) -> Result<usize, MediaError> {
+    let mut removed = 0;
+    let now = SystemTime::now();
+    let entries = fs::read_dir(directory).map_err(|source| MediaError::Io {
+        action: "scan preview cache",
+        path: directory.to_path_buf(),
+        source,
+    })?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_mp4 = path.extension().and_then(|value| value.to_str()) == Some("mp4");
+        let is_temporary = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| name.contains(".videoedit-"));
+        let is_stale = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > max_age);
+        if is_mp4 && !is_temporary && is_stale && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{asset, model::ClipInput};
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn abandoned_temporary_exports_are_removed_without_touching_other_files() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join(".movie.videoedit-job.mp4"),
+            b"partial",
+        )
+        .unwrap();
+        fs::write(directory.path().join("movie.mp4"), b"complete").unwrap();
+        assert_eq!(remove_abandoned_export_files(directory.path()).unwrap(), 1);
+        assert!(directory.path().join("movie.mp4").exists());
+    }
+
+    #[test]
+    fn fresh_preview_cache_files_are_preserved() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("preview.mp4"), b"complete").unwrap();
+        assert_eq!(
+            prune_preview_cache(directory.path(), Duration::from_secs(24 * 60 * 60)).unwrap(),
+            0
+        );
+        assert!(directory.path().join("preview.mp4").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn avfoundation_export_pipeline_handles_video_audio_and_cancellation() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/color-bars.mp4");
+        assert!(
+            fixture.exists(),
+            "regenerate fixtures with tests/fixtures/generate.swift"
+        );
+        let source = asset::inspect(&fixture).unwrap();
+        assert!((source.duration_us - 4_000_000).abs() < 80_000);
+        assert!(!source.has_audio);
+
+        let output_dir = tempfile::tempdir().unwrap();
+        let destination = output_dir.path().join("edited video.mp4");
+        let clips = [
+            ClipInput {
+                id: "first".into(),
+                source_start_us: 0,
+                source_end_us: 1_000_000,
+                speed: 1.0,
+            },
+            ClipInput {
+                id: "last".into(),
+                source_start_us: 2_000_000,
+                source_end_us: 4_000_000,
+                speed: 2.0,
+            },
+        ];
+        let outcome = export_media(
+            &fixture,
+            &clips,
+            &destination,
+            "integration",
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ExportOutcome::Completed);
+        let exported = asset::inspect(&destination).unwrap();
+        assert!((exported.duration_us - 2_000_000).abs() < 120_000);
+        assert_eq!((exported.width, exported.height), (320, 180));
+
+        let audio_fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/color-bars-audio.mp4");
+        assert!(
+            audio_fixture.exists(),
+            "regenerate fixtures with tests/fixtures/generate.swift"
+        );
+        assert!(asset::inspect(&audio_fixture).unwrap().has_audio);
+
+        let audio_output_dir = tempfile::tempdir().unwrap();
+        let audio_destination = audio_output_dir.path().join("audio at 1.5x.mp4");
+        let outcome = export_media(
+            &audio_fixture,
+            &[ClipInput {
+                id: "all".into(),
+                source_start_us: 0,
+                source_end_us: 4_000_000,
+                speed: 1.5,
+            }],
+            &audio_destination,
+            "audio-integration",
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ExportOutcome::Completed);
+        let exported = asset::inspect(&audio_destination).unwrap();
+        assert!(exported.has_audio);
+        assert!((exported.duration_us - 2_666_667).abs() < 120_000);
+
+        let max_speed_destination = audio_output_dir.path().join("audio at maximum speed.mp4");
+        let outcome = export_media(
+            &audio_fixture,
+            &[ClipInput {
+                id: "all".into(),
+                source_start_us: 0,
+                source_end_us: 4_000_000,
+                speed: 15.0,
+            }],
+            &max_speed_destination,
+            "max-speed-integration",
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ExportOutcome::Completed);
+        let exported = asset::inspect(&max_speed_destination).unwrap();
+        assert!(exported.has_audio);
+        assert!(
+            (exported.duration_us - 266_667).abs() < 120_000,
+            "expected maximum-speed duration near 266667us, got {}us",
+            exported.duration_us
+        );
+
+        // Run cancellation last because AVFoundation can report it before the
+        // hardware encoder service is fully idle.
+        let output_dir = tempfile::tempdir().unwrap();
+        let destination = output_dir.path().join("cancelled.mp4");
+        let cancelled = Arc::new(AtomicBool::new(true));
+        let outcome = export_media(
+            &fixture,
+            &[ClipInput {
+                id: "all".into(),
+                source_start_us: 0,
+                source_end_us: 4_000_000,
+                speed: 1.0,
+            }],
+            &destination,
+            "cancel-integration",
+            cancelled,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ExportOutcome::Cancelled);
+        assert!(!destination.exists());
+        assert!(
+            !output_dir
+                .path()
+                .join(".cancelled.videoedit-cancel-integration.mp4")
+                .exists()
+        );
+    }
+}

@@ -1,0 +1,121 @@
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import type { Clip, ExportProgress, MediaDescriptor } from "../domain/types";
+import { EXPORT_PROGRESS_EVENT, PREVIEW_PROGRESS_EVENT } from "./events";
+
+export type PreviewPreparation = {
+  exportId: string | null;
+  previewPath: string | null;
+};
+
+export type ExportStarted = { exportId: string };
+
+export interface MediaClient {
+  openMedia(): Promise<MediaDescriptor | null>;
+  preparePreview(mediaId: string): Promise<PreviewPreparation>;
+  chooseExportPath(mediaId: string): Promise<string | null>;
+  startExport(mediaId: string, clips: Clip[], destination: string): Promise<ExportStarted>;
+  cancelExport(exportId: string): Promise<void>;
+  onExportProgress(listener: (event: ExportProgress) => void): Promise<() => void>;
+  onPreviewProgress(listener: (event: ExportProgress) => void): Promise<() => void>;
+  reveal(path: string): Promise<void>;
+  previewUrl(path: string): string;
+}
+
+function requireTauri(): void {
+  if (!isTauri()) throw new Error("VideoEdit media commands require the macOS desktop app.");
+}
+
+export const nativeMediaClient: MediaClient = {
+  async openMedia() {
+    requireTauri();
+    return invoke<MediaDescriptor | null>("open_media");
+  },
+  async preparePreview(mediaId) {
+    requireTauri();
+    return invoke<PreviewPreparation>("prepare_preview", { mediaId });
+  },
+  async chooseExportPath(mediaId) {
+    requireTauri();
+    return invoke<string | null>("choose_export_path", { mediaId });
+  },
+  async startExport(mediaId, clips, destination) {
+    requireTauri();
+    return invoke<ExportStarted>("start_export", { mediaId, clips, destination });
+  },
+  async cancelExport(exportId) {
+    requireTauri();
+    return invoke("cancel_export", { exportId });
+  },
+  async onExportProgress(listener) {
+    if (!isTauri()) return () => undefined;
+    return listen<ExportProgress>(EXPORT_PROGRESS_EVENT, (event) => listener(event.payload));
+  },
+  async onPreviewProgress(listener) {
+    if (!isTauri()) return () => undefined;
+    return listen<ExportProgress>(PREVIEW_PROGRESS_EVENT, (event) => listener(event.payload));
+  },
+  async reveal(path) {
+    requireTauri();
+    await revealItemInDir(path);
+  },
+  previewUrl(path) {
+    return isTauri() ? convertFileSrc(path) : path;
+  },
+};
+
+export function mediaClientForEnvironment(): MediaClient {
+  if (isTauri() || !new URLSearchParams(window.location.search).has("demo")) return nativeMediaClient;
+  const exportListeners = new Set<(event: ExportProgress) => void>();
+  return {
+    async openMedia() {
+      return {
+        mediaId: "demo-media",
+        name: "color-bars.mp4",
+        previewPath: "/src-tauri/tests/fixtures/color-bars.mp4",
+        durationUs: 4_000_000,
+        width: 320,
+        height: 180,
+        hasAudio: false,
+      };
+    },
+    async preparePreview() {
+      return { exportId: null, previewPath: "/src-tauri/tests/fixtures/color-bars.mp4" };
+    },
+    async chooseExportPath() {
+      return "/tmp/color-bars-edited.mp4";
+    },
+    async startExport() {
+      const exportId = "demo-export";
+      for (const [index, progress] of [0.18, 0.52, 0.84, 1].entries()) {
+        window.setTimeout(() => {
+          const completed = progress === 1;
+          exportListeners.forEach((listener) => listener({
+            exportId,
+            progress,
+            status: completed ? "completed" : "exporting",
+            destination: completed ? "/tmp/color-bars-edited.mp4" : undefined,
+          }));
+        }, 120 * (index + 1));
+      }
+      return { exportId };
+    },
+    async cancelExport(exportId) {
+      exportListeners.forEach((listener) => listener({ exportId, progress: 0, status: "cancelled" }));
+    },
+    async onExportProgress(listener) {
+      exportListeners.add(listener);
+      return () => exportListeners.delete(listener);
+    },
+    async onPreviewProgress() {
+      return () => undefined;
+    },
+    async reveal() {},
+    previewUrl(path) {
+      return path;
+    },
+  };
+}
+
+export const defaultMediaClient = mediaClientForEnvironment();

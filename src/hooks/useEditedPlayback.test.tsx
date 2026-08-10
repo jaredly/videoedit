@@ -1,0 +1,98 @@
+import { act, renderHook } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { Clip } from "../domain/types";
+import { useEditedPlayback } from "./useEditedPlayback";
+
+describe("useEditedPlayback", () => {
+  it("sets a fractional playback rate once and uses frame media time for synchronization", async () => {
+    let now = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const video = document.createElement("video");
+    let currentTime = 0;
+    let playbackRate = 1;
+    let paused = true;
+    let frameCallback: VideoFrameRequestCallback | undefined;
+    const setPlaybackRate = vi.fn((speed: number) => { playbackRate = speed; });
+
+    Object.defineProperties(video, {
+      currentTime: {
+        configurable: true,
+        get: () => currentTime,
+        set: (time: number) => { currentTime = time; },
+      },
+      playbackRate: {
+        configurable: true,
+        get: () => playbackRate,
+        set: setPlaybackRate,
+      },
+      paused: { configurable: true, get: () => paused },
+      play: {
+        configurable: true,
+        value: vi.fn(async () => { paused = false; }),
+      },
+      pause: {
+        configurable: true,
+        value: vi.fn(() => { paused = true; }),
+      },
+      requestVideoFrameCallback: {
+        configurable: true,
+        value: vi.fn((callback: VideoFrameRequestCallback) => {
+          frameCallback = callback;
+          return 1;
+        }),
+      },
+      cancelVideoFrameCallback: { configurable: true, value: vi.fn() },
+    });
+
+    const clips: Clip[] = [{
+      id: "fast",
+      sourceStartUs: 0,
+      sourceEndUs: 4_000_000,
+      speed: 1.25,
+    }];
+    const { result } = renderHook(() => useEditedPlayback({ current: video }, clips));
+
+    await act(async () => { await result.current.toggle(); });
+    now = 140;
+    act(() => {
+      frameCallback?.(performance.now(), { mediaTime: 0.4 } as VideoFrameCallbackMetadata);
+    });
+    now = 141;
+    act(() => {
+      frameCallback?.(performance.now(), { mediaTime: 0.8 } as VideoFrameCallbackMetadata);
+    });
+
+    expect(setPlaybackRate).toHaveBeenCalledTimes(1);
+    expect(setPlaybackRate).toHaveBeenCalledWith(1.25);
+    expect(result.current.playheadUs).toBe(320_000);
+  });
+
+  it("pauses cleanly when the media element rejects a playback rate", () => {
+    const video = document.createElement("video");
+    const pause = vi.fn();
+    const play = vi.fn(async () => undefined);
+    Object.defineProperties(video, {
+      currentTime: { configurable: true, get: () => 0, set: vi.fn() },
+      playbackRate: {
+        configurable: true,
+        get: () => 1,
+        set: () => { throw new DOMException("Unsupported rate", "NotSupportedError"); },
+      },
+      pause: { configurable: true, value: pause },
+      play: { configurable: true, value: play },
+    });
+
+    const clips: Clip[] = [{
+      id: "too-fast",
+      sourceStartUs: 0,
+      sourceEndUs: 4_000_000,
+      speed: 15,
+    }];
+    const { result } = renderHook(() => useEditedPlayback({ current: video }, clips));
+
+    expect(pause).toHaveBeenCalled();
+    expect(result.current.playing).toBe(false);
+    act(() => { void result.current.toggle(); });
+    expect(play).not.toHaveBeenCalled();
+  });
+});
