@@ -68,6 +68,63 @@ describe("useEditedPlayback", () => {
     expect(result.current.playheadUs).toBe(320_000);
   });
 
+  it("mutes clips above 8x and restores audio for a later eligible clip", () => {
+    const video = document.createElement("video");
+    let currentTime = 0;
+    let playbackRate = 1;
+    let muted = false;
+    Object.defineProperties(video, {
+      currentTime: {
+        configurable: true,
+        get: () => currentTime,
+        set: (value: number) => { currentTime = value; },
+      },
+      playbackRate: {
+        configurable: true,
+        get: () => playbackRate,
+        set: (value: number) => { playbackRate = value; },
+      },
+      muted: {
+        configurable: true,
+        get: () => muted,
+        set: (value: boolean) => { muted = value; },
+      },
+      paused: { configurable: true, get: () => true },
+      pause: { configurable: true, value: vi.fn() },
+    });
+    const clips: Clip[] = [
+      {
+        id: "cutoff",
+        sourceStartUs: 0,
+        sourceEndUs: 1_000_000,
+        speed: 8,
+      },
+      {
+        id: "silent",
+        sourceStartUs: 1_000_000,
+        sourceEndUs: 2_000_000,
+        speed: 8.01,
+      },
+      {
+        id: "restored",
+        sourceStartUs: 2_000_000,
+        sourceEndUs: 3_000_000,
+        speed: 2,
+      },
+    ];
+    const videoRef = { current: video };
+    const { result } = renderHook(() => useEditedPlayback(videoRef, clips));
+
+    expect(playbackRate).toBe(8);
+    expect(muted).toBe(false);
+    act(() => result.current.seek(125_000));
+    expect(playbackRate).toBe(8.01);
+    expect(muted).toBe(true);
+    act(() => result.current.seek(249_844));
+    expect(playbackRate).toBe(2);
+    expect(muted).toBe(false);
+  });
+
   it("pauses cleanly when the media element rejects a playback rate", () => {
     const video = document.createElement("video");
     const pause = vi.fn();
@@ -87,7 +144,7 @@ describe("useEditedPlayback", () => {
       id: "too-fast",
       sourceStartUs: 0,
       sourceEndUs: 4_000_000,
-      speed: 15,
+      speed: 32,
     }];
     const videoRef = { current: video };
     const { result } = renderHook(() => useEditedPlayback(videoRef, clips));

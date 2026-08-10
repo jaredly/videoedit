@@ -172,6 +172,8 @@ test("edits a demo video at the minimum editor size", async ({ page }) => {
   const speedInput = page.getByRole("spinbutton", { name: "Speed multiplier" });
   await expect(speedInput).toBeFocused();
   await expect(speedInput).toHaveValue("1");
+  await expect(speedInput).toHaveAttribute("max", "32");
+  await expect(page.getByText("Audio is dropped above 8x.")).toBeVisible();
   await expect(page.locator(".app-shell")).toHaveScreenshot("speed-dialog-minimum.png", {
     animations: "disabled",
   });
@@ -237,12 +239,34 @@ test("saves edits and reloads the in-memory demo project", async ({ page }) => {
   );
 });
 
+test("accepts 32x clips and applies the audio cutoff", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 760 });
+  await page.goto("/?demo=1");
+  await page.getByRole("button", { name: "Open video" }).click();
+  const video = page.getByLabel("Video preview").locator("video");
+
+  await page.getByLabel("Clip 1, 1x").click({ button: "right" });
+  const speedInput = page.getByRole("spinbutton", { name: "Speed multiplier" });
+  await speedInput.fill("32");
+  await speedInput.press("Enter");
+  await expect(page.getByLabel("Clip 1, 32x")).toBeVisible();
+  await expect(video).toHaveJSProperty("muted", true);
+
+  await page.getByLabel("Clip 1, 32x").click({ button: "right" });
+  await page.getByRole("spinbutton", { name: "Speed multiplier" }).fill("8");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByLabel("Clip 1, 8x")).toBeVisible();
+  await expect(video).toHaveJSProperty("playbackRate", 8);
+  await expect(video).toHaveJSProperty("muted", false);
+});
+
 test("shows export progress and completion at normal size", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 760 });
   await page.goto("/?demo=1");
   await page.getByRole("button", { name: "Open video" }).click();
   await page.getByLabel("Clip 1, 1x").click({ button: "right" });
   await expect(page.getByRole("dialog", { name: "Clip speed" })).toBeVisible();
+  await expect(page.getByText("Audio is dropped above 8x.")).toBeVisible();
   await expect(page.locator(".app-shell")).toHaveScreenshot("speed-dialog-normal.png", {
     animations: "disabled",
   });

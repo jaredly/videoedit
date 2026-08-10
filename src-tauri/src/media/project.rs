@@ -270,7 +270,7 @@ mod tests {
             fs::canonicalize(&source).unwrap(),
             vec![
                 clip("first", 0, 4_000_000, 1.25),
-                clip("last", 7_000_000, 12_000_000, 15.0),
+                clip("last", 7_000_000, 12_000_000, 32.0),
             ],
         );
 

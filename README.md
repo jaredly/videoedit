@@ -2,7 +2,8 @@
 
 VideoEdit is a focused, non-destructive video editor for macOS. It opens one
 MP4 or MOV, supports scrubbing, split/delete edits, per-clip 1x/2x/4x speed
-presets, custom acceleration from 1x through 15x in 0.01 increments, undo/redo,
+presets, custom acceleration from 1x through 32x in 0.01 increments, undo/redo,
+retimed audio through 8x with faster clips silent,
 edited-sequence preview, versioned project save/load, and H.264/AAC MP4 export.
 
 The app uses Tauri 2 and React for the desktop UI. Its Rust backend calls the

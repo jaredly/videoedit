@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { MAX_AUDIO_SPEED } from "../domain/speed";
 import { outputDurationUs, outputToSource, sourceToOutput } from "../domain/time";
 import type { Clip } from "../domain/types";
 
@@ -36,6 +37,7 @@ export function useEditedPlayback(
   }, []);
 
   const applyRate = useCallback((video: HTMLVideoElement, speed: number) => {
+    video.muted = speed > MAX_AUDIO_SPEED;
     if (applyPlaybackRate(video, speed)) return true;
     video.pause();
     setPlaying(false);

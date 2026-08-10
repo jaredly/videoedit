@@ -141,10 +141,13 @@ describe("App", () => {
     const input = screen.getByRole("spinbutton", { name: "Speed multiplier" });
     await waitFor(() => expect(input).toHaveFocus());
     expect(input).toHaveValue(1);
+    expect(input).toHaveAttribute("min", "1");
+    expect(input).toHaveAttribute("max", "32");
+    expect(screen.getByText("Audio is dropped above 8x.")).toBeInTheDocument();
 
-    fireEvent.change(input, { target: { value: "1.234" } });
+    fireEvent.change(input, { target: { value: "32.01" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    expect(screen.getByText("Enter a multiplier from 1 to 15 in increments of 0.01.")).toBeInTheDocument();
+    expect(screen.getByText("Enter a multiplier from 1 to 32 in increments of 0.01.")).toBeInTheDocument();
 
     fireEvent.change(input, { target: { value: "1.25" } });
     fireEvent.submit(input.closest("form")!);

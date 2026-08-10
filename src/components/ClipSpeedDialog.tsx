@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { canonicalizeSpeed, formatSpeed, MAX_SPEED, MIN_SPEED, SPEED_STEP } from "../domain/speed";
+import {
+  canonicalizeSpeed,
+  formatSpeed,
+  MAX_AUDIO_SPEED,
+  MAX_SPEED,
+  MIN_SPEED,
+  SPEED_STEP,
+} from "../domain/speed";
 import type { Clip, Speed } from "../domain/types";
 
 type Props = {
@@ -87,7 +94,7 @@ export function ClipSpeedDialog({ clip, onApply, onDismiss }: Props) {
               step={SPEED_STEP}
               value={draft}
               aria-invalid={Boolean(error)}
-              aria-describedby={error ? "clip-speed-error" : undefined}
+              aria-describedby={`clip-speed-audio-note${error ? " clip-speed-error" : ""}`}
               onChange={(event) => {
                 setDraft(event.target.value);
                 setError(null);
@@ -95,6 +102,9 @@ export function ClipSpeedDialog({ clip, onApply, onDismiss }: Props) {
             />
             <span aria-hidden="true">x</span>
           </div>
+          <p id="clip-speed-audio-note" className="dialog-note">
+            Audio is dropped above {MAX_AUDIO_SPEED}x.
+          </p>
           {error && <p id="clip-speed-error" className="dialog-error">{error}</p>}
           <div className="dialog-actions">
             <button type="button" className="secondary-button" onClick={onDismiss}>Cancel</button>

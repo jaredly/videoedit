@@ -12,8 +12,10 @@ use std::{
 };
 
 use super::{
-    error::MediaError, model::ClipInput, paths::temporary_destination,
-    validate::clip_output_duration_us,
+    error::MediaError,
+    model::ClipInput,
+    paths::temporary_destination,
+    validate::{MAX_AUDIO_SPEED, clip_output_duration_us},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,11 +40,12 @@ where
     use objc2::rc::autoreleasepool;
     use objc2_av_foundation::{
         AVAssetExportPresetHighestQuality, AVAssetExportSession, AVAssetExportSessionStatus,
-        AVAudioTimePitchAlgorithmSpectral, AVFileTypeMPEG4, AVMediaTypeAudio, AVMediaTypeVideo,
+        AVAudioMixInputParameters, AVAudioTimePitchAlgorithmSpectral, AVFileTypeMPEG4,
+        AVMediaTypeAudio, AVMediaTypeVideo, AVMutableAudioMix, AVMutableAudioMixInputParameters,
         AVMutableComposition, AVURLAsset,
     };
     use objc2_core_media::{CMTime, CMTimeRange};
-    use objc2_foundation::{NSError, NSString, NSURL};
+    use objc2_foundation::{NSArray, NSError, NSString, NSURL};
 
     fn describe_error(error: &NSError) -> String {
         let reason = error
@@ -85,54 +88,154 @@ where
                 .ok_or_else(|| {
                     MediaError::Native("could not create a video composition track".into())
                 })?;
-        let audio_target = if audio_source.is_some() {
-            unsafe { composition.addMutableTrackWithMediaType_preferredTrackID(audio_type, 0) }
+        unsafe { video_target.setPreferredTransform(video_source.preferredTransform()) };
+
+        let audio_target = if audio_source.is_some()
+            && clips.iter().any(|clip| clip.speed <= MAX_AUDIO_SPEED)
+        {
+            Some(
+                unsafe { composition.addMutableTrackWithMediaType_preferredTrackID(audio_type, 0) }
+                    .ok_or_else(|| {
+                        MediaError::Native("could not create an audio composition track".into())
+                    })?,
+            )
         } else {
             None
         };
-        unsafe { video_target.setPreferredTransform(video_source.preferredTransform()) };
+        let (audio_mix, audio_parameters) = if let Some(audio_target) = &audio_target {
+            let parameters = unsafe {
+                AVMutableAudioMixInputParameters::audioMixInputParametersWithTrack(Some(
+                    audio_target,
+                ))
+            };
+            let mix = unsafe { AVMutableAudioMix::audioMix() };
+            let parameters_ref: &AVAudioMixInputParameters = &parameters;
+            unsafe { mix.setInputParameters(&NSArray::from_slice(&[parameters_ref])) };
+            (Some(mix), Some(parameters))
+        } else {
+            (None, None)
+        };
+        struct InsertedClip {
+            video_start_us: i64,
+            source_start_us: i64,
+            audio_start_us: i64,
+            output_start_us: i64,
+            source_duration_us: i64,
+            output_duration_us: i64,
+            audio_source_start_us: i64,
+            audio_insert_duration_us: i64,
+            retains_audio: bool,
+        }
 
-        let mut cursor_us = 0_i64;
+        let mut inserted_clips = Vec::with_capacity(clips.len());
+        let mut video_cursor_us = 0_i64;
+        let mut audio_cursor_us = 0_i64;
+        let mut output_cursor_us = 0_i64;
+        let mut previous_source_end_us = None;
         for clip in clips {
-            let source_duration_us = clip.source_end_us - clip.source_start_us;
-            let output_duration_us = clip_output_duration_us(source_duration_us, clip.speed)?;
+            let original_source_duration_us = clip.source_end_us - clip.source_start_us;
+            let output_duration_us =
+                clip_output_duration_us(original_source_duration_us, clip.speed)?;
+            // Distinct compressed segments with different time mappings cannot share an exact
+            // source boundary in AVFoundation. One microsecond is below frame/sample resolution.
+            let separates_adjacent_segment = previous_source_end_us == Some(clip.source_start_us);
+            let source_start_us = clip.source_start_us + i64::from(separates_adjacent_segment);
+            let source_duration_us = clip.source_end_us - source_start_us;
+            let retains_audio = audio_source.is_some() && clip.speed <= MAX_AUDIO_SPEED;
+            let audio_insert_duration_us = if retains_audio {
+                source_duration_us
+            } else {
+                output_duration_us
+            };
+            inserted_clips.push(InsertedClip {
+                video_start_us: video_cursor_us,
+                source_start_us,
+                audio_start_us: audio_cursor_us,
+                output_start_us: output_cursor_us,
+                source_duration_us,
+                output_duration_us,
+                audio_source_start_us: source_start_us,
+                audio_insert_duration_us,
+                retains_audio,
+            });
+            video_cursor_us += source_duration_us;
+            audio_cursor_us += audio_insert_duration_us;
+            output_cursor_us += output_duration_us;
+            previous_source_end_us = Some(clip.source_end_us);
+        }
+
+        for inserted_clip in &inserted_clips {
             let source_range = unsafe {
                 CMTimeRange::new(
-                    CMTime::new(clip.source_start_us, 1_000_000),
-                    CMTime::new(source_duration_us, 1_000_000),
+                    CMTime::new(inserted_clip.source_start_us, 1_000_000),
+                    CMTime::new(inserted_clip.source_duration_us, 1_000_000),
                 )
             };
-            let cursor = unsafe { CMTime::new(cursor_us, 1_000_000) };
             unsafe {
                 video_target.insertTimeRange_ofTrack_atTime_error(
                     source_range,
                     &video_source,
-                    cursor,
+                    CMTime::new(inserted_clip.video_start_us, 1_000_000),
                 )
             }
             .map_err(|error| MediaError::Native(describe_error(&error)))?;
-            if let (Some(audio_source), Some(audio_target)) = (&audio_source, &audio_target) {
+        }
+
+        if let (Some(audio_source), Some(audio_target)) = (&audio_source, &audio_target) {
+            for inserted_clip in &inserted_clips {
+                let source_range = unsafe {
+                    CMTimeRange::new(
+                        CMTime::new(inserted_clip.audio_source_start_us, 1_000_000),
+                        CMTime::new(inserted_clip.audio_insert_duration_us, 1_000_000),
+                    )
+                };
                 unsafe {
                     audio_target.insertTimeRange_ofTrack_atTime_error(
                         source_range,
                         audio_source,
-                        cursor,
+                        CMTime::new(inserted_clip.audio_start_us, 1_000_000),
                     )
                 }
                 .map_err(|error| MediaError::Native(describe_error(&error)))?;
             }
-            if output_duration_us != source_duration_us {
-                let inserted =
-                    unsafe { CMTimeRange::new(cursor, CMTime::new(source_duration_us, 1_000_000)) };
-                let scaled = unsafe { CMTime::new(output_duration_us, 1_000_000) };
+        }
+
+        for inserted_clip in inserted_clips.iter().rev() {
+            if inserted_clip.output_duration_us != inserted_clip.source_duration_us {
+                let video_range = unsafe {
+                    CMTimeRange::new(
+                        CMTime::new(inserted_clip.video_start_us, 1_000_000),
+                        CMTime::new(inserted_clip.source_duration_us, 1_000_000),
+                    )
+                };
+                let scaled = unsafe { CMTime::new(inserted_clip.output_duration_us, 1_000_000) };
                 unsafe {
-                    video_target.scaleTimeRange_toDuration(inserted, scaled);
-                    if let Some(audio_target) = &audio_target {
-                        audio_target.scaleTimeRange_toDuration(inserted, scaled);
+                    video_target.scaleTimeRange_toDuration(video_range, scaled);
+                    if inserted_clip.retains_audio {
+                        if let Some(audio_target) = &audio_target {
+                            let audio_range = CMTimeRange::new(
+                                CMTime::new(inserted_clip.audio_start_us, 1_000_000),
+                                CMTime::new(inserted_clip.source_duration_us, 1_000_000),
+                            );
+                            audio_target.scaleTimeRange_toDuration(audio_range, scaled);
+                        }
                     }
                 }
             }
-            cursor_us += output_duration_us;
+        }
+        if let Some(audio_parameters) = &audio_parameters {
+            for inserted_clip in &inserted_clips {
+                unsafe {
+                    audio_parameters.setVolume_atTime(
+                        if inserted_clip.retains_audio {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                        CMTime::new(inserted_clip.output_start_us, 1_000_000),
+                    );
+                }
+            }
         }
 
         let session = unsafe {
@@ -156,6 +259,9 @@ where
             session.setOutputURL(Some(&output_url));
             session.setOutputFileType(Some(file_type));
             session.setShouldOptimizeForNetworkUse(true);
+            if let Some(audio_mix) = &audio_mix {
+                session.setAudioMix(Some(audio_mix));
+            }
             if let Some(algorithm) = AVAudioTimePitchAlgorithmSpectral {
                 session.setAudioTimePitchAlgorithm(algorithm);
             }
@@ -295,6 +401,28 @@ mod tests {
     use crate::media::{asset, model::ClipInput};
     use std::sync::atomic::AtomicBool;
 
+    #[cfg(target_os = "macos")]
+    fn audio_track_time_range_us(path: &Path) -> Option<(i64, i64)> {
+        use objc2::rc::autoreleasepool;
+        use objc2_av_foundation::{AVMediaTypeAudio, AVURLAsset};
+        use objc2_core_media::CMTimeGetSeconds;
+        use objc2_foundation::{NSString, NSURL};
+
+        autoreleasepool(|_| {
+            let path = NSString::from_str(path.to_str()?);
+            let url = NSURL::fileURLWithPath(&path);
+            let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+            let audio_type =
+                unsafe { AVMediaTypeAudio }.expect("audio media type should be available");
+            let track = unsafe { asset.tracksWithMediaType(audio_type) }.firstObject()?;
+            let range = unsafe { track.timeRange() };
+            let start_us = (unsafe { CMTimeGetSeconds(range.start) } * 1_000_000.0).round() as i64;
+            let duration_us =
+                (unsafe { CMTimeGetSeconds(range.duration) } * 1_000_000.0).round() as i64;
+            Some((start_us, duration_us))
+        })
+    }
+
     #[test]
     fn abandoned_temporary_exports_are_removed_without_touching_other_files() {
         let directory = tempfile::tempdir().unwrap();
@@ -393,14 +521,34 @@ mod tests {
         assert!(exported.has_audio);
         assert!((exported.duration_us - 2_666_667).abs() < 120_000);
 
-        let max_speed_destination = audio_output_dir.path().join("audio at maximum speed.mp4");
+        let cutoff_destination = audio_output_dir.path().join("audio at cutoff speed.mp4");
         let outcome = export_media(
             &audio_fixture,
             &[ClipInput {
                 id: "all".into(),
                 source_start_us: 0,
                 source_end_us: 4_000_000,
-                speed: 15.0,
+                speed: 8.0,
+            }],
+            &cutoff_destination,
+            "cutoff-speed-integration",
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ExportOutcome::Completed);
+        let exported = asset::inspect(&cutoff_destination).unwrap();
+        assert!(exported.has_audio);
+        assert!((exported.duration_us - 500_000).abs() < 120_000);
+
+        let max_speed_destination = audio_output_dir.path().join("silent at maximum speed.mp4");
+        let outcome = export_media(
+            &audio_fixture,
+            &[ClipInput {
+                id: "all".into(),
+                source_start_us: 0,
+                source_end_us: 4_000_000,
+                speed: 32.0,
             }],
             &max_speed_destination,
             "max-speed-integration",
@@ -410,10 +558,10 @@ mod tests {
         .unwrap();
         assert_eq!(outcome, ExportOutcome::Completed);
         let exported = asset::inspect(&max_speed_destination).unwrap();
-        assert!(exported.has_audio);
+        assert!(!exported.has_audio);
         assert!(
-            (exported.duration_us - 266_667).abs() < 120_000,
-            "expected maximum-speed duration near 266667us, got {}us",
+            (exported.duration_us - 125_000).abs() < 120_000,
+            "expected maximum-speed duration near 125000us, got {}us",
             exported.duration_us
         );
 
@@ -444,5 +592,47 @@ mod tests {
                 .join(".cancelled.videoedit-cancel-integration.mp4")
                 .exists()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn avfoundation_mixed_audio_cutoff_keeps_later_audio_aligned() {
+        let _native_test = crate::media::NATIVE_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/color-bars-audio.mp4");
+        let output_dir = tempfile::tempdir().unwrap();
+        let destination = output_dir.path().join("mixed audio cutoff.mp4");
+        let clips = [
+            ClipInput {
+                id: "silent-first".into(),
+                source_start_us: 0,
+                source_end_us: 2_000_000,
+                speed: 8.01,
+            },
+            ClipInput {
+                id: "audible-last".into(),
+                source_start_us: 2_000_000,
+                source_end_us: 4_000_000,
+                speed: 1.0,
+            },
+        ];
+        let outcome = export_media(
+            &fixture,
+            &clips,
+            &destination,
+            "mixed-audio-isolation",
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ExportOutcome::Completed);
+        let exported = asset::inspect(&destination).unwrap();
+        assert!(exported.has_audio);
+        let (audio_start_us, audio_duration_us) = audio_track_time_range_us(&destination).unwrap();
+        assert!(audio_start_us.abs() < 30_000);
+        assert!((audio_duration_us - 2_249_688).abs() < 120_000);
+        assert!((exported.duration_us - 2_249_688).abs() < 120_000);
     }
 }
