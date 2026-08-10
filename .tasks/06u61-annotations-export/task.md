@@ -1,0 +1,1 @@
+Annotations look good in preview, but when I export this /Users/jared/Desktop/Snapzy_Recording_2026-08-07_23-00-35.videoedit the resulting video has the expected annotation for the first frame, but all subsequent frames have the annotation for the very end of the video. Can you figure that out?
