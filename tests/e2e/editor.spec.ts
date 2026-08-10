@@ -14,6 +14,16 @@ test("aligns and scrubs the playhead within a minimum-width clip", async ({ page
     initialTrackBounds.y + initialTrackBounds.height / 2,
   );
   await expect(page.getByRole("button", { name: /Split/ })).toBeEnabled();
+  const video = page.locator("video");
+  await expect.poll(() => video.evaluate((element) => (
+    element as HTMLVideoElement
+  ).currentTime)).toBeGreaterThan(0);
+  const splitTimeSeconds = await video.evaluate((element) => (
+    element as HTMLVideoElement
+  ).currentTime);
+  const totalDurationSeconds = await video.evaluate((element) => (
+    element as HTMLVideoElement
+  ).duration);
   await page.getByRole("button", { name: /Split/ }).click();
 
   const firstClip = page.getByLabel("Clip 1, 1x");
@@ -55,14 +65,14 @@ test("aligns and scrubs the playhead within a minimum-width clip", async ({ page
   firstClipBounds = await firstClip.boundingBox();
   playheadBounds = await page.locator(".playhead").boundingBox();
   if (!firstClipBounds || !playheadBounds) throw new Error("zoomed short clip geometry is unavailable");
-  expect(firstClipBounds.width).toBeCloseTo(32, 1);
+  expect(firstClipBounds.width).toBeCloseTo(16, 1);
   expect(await content.evaluate((element) => parseFloat((element as HTMLElement).style.width)))
     .toBeCloseTo(oneXMetrics.clientWidth * 2, 5);
   expect(await page.locator(".playhead").evaluate((element) => (
     parseFloat((element as HTMLElement).style.left)
-  ))).toBeCloseTo(32, 5);
+  ))).toBeCloseTo(16, 5);
   expect(Math.abs(firstClipBounds.x + firstClipBounds.width - playheadBounds.x)).toBeLessThan(2);
-  expect(await track.evaluate((element) => element.scrollLeft)).toBeCloseTo(16, 1);
+  expect(await track.evaluate((element) => element.scrollLeft)).toBeCloseTo(0, 1);
 
   const requestedScrollLeft = Math.min(120, oneXMetrics.clientWidth / 2);
   await track.evaluate((element, scrollLeft) => {
@@ -112,13 +122,28 @@ test("aligns and scrubs the playhead within a minimum-width clip", async ({ page
   );
   await zoom.fill("32");
   await expect(zoom).toHaveValue("32");
-  expect(await firstClip.evaluate((element) => (element as HTMLElement).offsetWidth)).toBe(512);
+  const highZoomContentWidth = await content.evaluate((element) => (
+    parseFloat((element as HTMLElement).style.width)
+  ));
+  const highZoomFirstClipWidth = await firstClip.evaluate((element) => (
+    element.getBoundingClientRect().width
+  ));
+  const expectedNaturalWidth = highZoomContentWidth * splitTimeSeconds / totalDurationSeconds;
+  expect(expectedNaturalWidth).toBeGreaterThan(16);
+  expect(Math.abs(highZoomFirstClipWidth - expectedNaturalWidth)).toBeLessThan(1);
+  expect(Math.abs(highZoomFirstClipWidth - 16 * 32)).toBeGreaterThan(1);
   const tenthSecondTick = page.locator(".timeline-tick[data-time-us='100000']");
   await expect(tenthSecondTick).toHaveCount(1);
   await expect(tenthSecondTick.locator(".timeline-tick-label")).toHaveText("00:00.1");
   const tenthSecondPosition = await tenthSecondTick.evaluate((element) => (
     parseFloat((element as HTMLElement).style.left)
   ));
+  const expectedTenthSecondPosition = splitTimeSeconds >= 0.1
+    ? highZoomFirstClipWidth * 0.1 / splitTimeSeconds
+    : highZoomFirstClipWidth
+      + (highZoomContentWidth - highZoomFirstClipWidth)
+        * (0.1 - splitTimeSeconds) / (totalDurationSeconds - splitTimeSeconds);
+  expect(Math.abs(tenthSecondPosition - expectedTenthSecondPosition)).toBeLessThan(1);
   const highZoomTrackBounds = await track.boundingBox();
   if (!highZoomTrackBounds) throw new Error("high-zoom timeline track is unavailable");
   await track.evaluate((element, scrollLeft) => {

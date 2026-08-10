@@ -56,7 +56,7 @@ describe("timeline ruler", () => {
       alignment: "start",
     });
     expect(ticks.find(({ timeUs }) => timeUs === 100_000)).toMatchObject({
-      positionPx: 32,
+      positionPx: 16,
       alignment: "center",
     });
     expect(ticks.at(-1)).toMatchObject({
