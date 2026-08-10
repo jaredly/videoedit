@@ -63,29 +63,60 @@ describe("timeline geometry", () => {
     expect(pixelToOutputTime(layout, 48)).toBe(10_000);
   });
 
-  it("uniformly scales the minimum-constrained base layout", () => {
+  it("keeps the minimum fixed until a clip's natural zoomed width exceeds it", () => {
     const base = createLayout([100_000, 9_900_000], 200)!;
     const doubled = createLayout([100_000, 9_900_000], 200, 2)!;
+    const quadrupled = createLayout([100_000, 9_900_000], 200, 4)!;
     const maximum = createLayout([100_000, 9_900_000], 200, 32)!;
 
-    expect(doubled.segments.map((segment) => segment.widthPx)).toEqual([32, 368]);
-    expect(doubled.segments.map((segment) => segment.startPx)).toEqual([0, 32]);
+    expect(base.segments.map((segment) => segment.widthPx)).toEqual([16, 184]);
+    expect(doubled.segments.map((segment) => segment.widthPx)).toEqual([16, 384]);
+    expect(quadrupled.segments.map((segment) => segment.widthPx)).toEqual([16, 784]);
+    expect(maximum.segments.map((segment) => segment.widthPx)).toEqual([64, 6_336]);
+    expect(doubled.segments.map((segment) => segment.startPx)).toEqual([0, 16]);
     expect(doubled.contentWidthPx).toBe(400);
-    expect(doubled.overflowing).toBe(true);
-    expect(outputTimeToPixel(doubled, 100_000)).toBe(32);
-    expect(pixelToOutputTime(doubled, 32)).toBe(100_000);
-
-    for (let index = 0; index < base.segments.length; index += 1) {
-      expect(maximum.segments[index].startPx).toBe(base.segments[index].startPx * 32);
-      expect(maximum.segments[index].widthPx).toBe(base.segments[index].widthPx * 32);
-    }
+    expect(quadrupled.contentWidthPx).toBe(800);
     expect(maximum.contentWidthPx).toBe(6_400);
+    expect(doubled.overflowing).toBe(true);
+    expect(outputTimeToPixel(doubled, 100_000)).toBe(16);
+    expect(pixelToOutputTime(doubled, 16)).toBe(100_000);
   });
 
-  it("round-trips times and clamps positions at timeline bounds", () => {
-    const layout = createLayout([100_000, 9_900_000], 201, 2)!;
+  it("uses natural zoomed widths at and above the minimum threshold", () => {
+    const natural = createLayout([300_000, 9_700_000], 200, 4)!;
+    const exactThreshold = createLayout([200_000, 9_800_000], 200, 4)!;
 
-    for (const timeUs of [0, 25_000, 100_000, 5_050_000, 10_000_000]) {
+    expect(natural.segments.map((segment) => segment.widthPx)).toEqual([24, 776]);
+    expect(outputTimeToPixel(natural, 300_000)).toBe(24);
+    expect(pixelToOutputTime(natural, 24)).toBe(300_000);
+    expect(exactThreshold.segments.map((segment) => segment.widthPx)).toEqual([16, 784]);
+  });
+
+  it("scales the total budget when minimum widths already overflow the viewport", () => {
+    const durationsUs = [1_000, 1_000, 8_000];
+    const expectedByZoom = new Map([
+      [1, { contentWidthPx: 48, widths: [16, 16, 16] }],
+      [2, { contentWidthPx: 96, widths: [16, 16, 64] }],
+      [4, { contentWidthPx: 192, widths: [19.2, 19.2, 153.6] }],
+      [32, { contentWidthPx: 1_536, widths: [153.6, 153.6, 1_228.8] }],
+    ]);
+
+    for (const [zoom, expected] of expectedByZoom) {
+      const layout = createLayout(durationsUs, 40, zoom)!;
+      expect(layout.baseContentWidthPx).toBe(48);
+      expect(layout.contentWidthPx).toBe(expected.contentWidthPx);
+      layout.segments.forEach((segment, index) => {
+        expect(segment.widthPx).toBeCloseTo(expected.widths[index]);
+      });
+      expect(layout.segments.at(-1)!.startPx + layout.segments.at(-1)!.widthPx)
+        .toBe(expected.contentWidthPx);
+    }
+  });
+
+  it("round-trips a zoomed reallocated layout and clamps positions at timeline bounds", () => {
+    const layout = createLayout([300_000, 9_700_000], 200, 4)!;
+
+    for (const timeUs of [0, 150_000, 300_000, 5_150_000, 10_000_000]) {
       const positionPx = outputTimeToPixel(layout, timeUs);
       expect(positionPx).not.toBeNull();
       expect(pixelToOutputTime(layout, positionPx!)).toBe(timeUs);

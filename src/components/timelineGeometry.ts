@@ -25,11 +25,11 @@ export type TimelineLayout = {
   overflowing: boolean;
 };
 
-function fittedWidths(durationsUs: readonly number[], totalDurationUs: number, viewportWidthPx: number): number[] {
+function fittedWidths(durationsUs: readonly number[], totalDurationUs: number, allocationWidthPx: number): number[] {
   const widths = durationsUs.map(() => 0);
   let unresolved = durationsUs.map((_, index) => index);
   let remainingDurationUs = totalDurationUs;
-  let remainingWidthPx = viewportWidthPx;
+  let remainingWidthPx = allocationWidthPx;
 
   while (unresolved.length > 0) {
     const belowMinimum = unresolved.filter((index) => (
@@ -52,7 +52,7 @@ function fittedWidths(durationsUs: readonly number[], totalDurationUs: number, v
     unresolved = unresolved.filter((index) => !belowMinimumSet.has(index));
   }
 
-  const correction = viewportWidthPx - widths.reduce((sum, width) => sum + width, 0);
+  const correction = allocationWidthPx - widths.reduce((sum, width) => sum + width, 0);
   widths[widths.length - 1] += correction;
   return widths;
 }
@@ -81,9 +81,7 @@ export function createTimelineLayout(
   const contentWidthPx = baseContentWidthPx * zoom;
   if (!Number.isFinite(contentWidthPx)) return null;
 
-  const widths = fittedWidths(durationsUs, totalDurationUs, baseContentWidthPx)
-    .map((widthPx) => widthPx * zoom);
-  widths[widths.length - 1] += contentWidthPx - widths.reduce((sum, widthPx) => sum + widthPx, 0);
+  const widths = fittedWidths(durationsUs, totalDurationUs, contentWidthPx);
 
   let startUs = 0;
   let startPx = 0;

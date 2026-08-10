@@ -133,7 +133,7 @@ describe("Timeline", () => {
     expect(onSelect).toHaveBeenLastCalledWith("clip-1");
   });
 
-  it("uniformly zooms minimum-width geometry and preserves a visible playhead offset", () => {
+  it("keeps minimum-width geometry fixed while preserving a visible playhead offset", () => {
     mockTimelineSize(200);
     const state = timelineState([100_000, 9_900_000]);
     const { container, rerender } = render(
@@ -160,12 +160,47 @@ describe("Timeline", () => {
       />,
     );
 
-    expect(screen.getByLabelText("Clip 1, 1x").style.width).toBe("32px");
-    expect(screen.getByLabelText("Clip 2, 1x").style.width).toBe("368px");
+    expect(screen.getByLabelText("Clip 1, 1x").style.width).toBe("16px");
+    expect(screen.getByLabelText("Clip 2, 1x").style.width).toBe("384px");
     expect(container.querySelector<HTMLElement>(".timeline-content")!.style.width).toBe("400px");
-    expect(container.querySelector<HTMLElement>(".playhead")!.style.left).toBe("32px");
-    expect(track.scrollLeft).toBe(16);
-    expect(container.querySelector<HTMLElement>(".timeline-ruler")!.scrollLeft).toBe(16);
+    expect(container.querySelector<HTMLElement>(".playhead")!.style.left).toBe("16px");
+    expect(track.scrollLeft).toBe(0);
+    expect(container.querySelector<HTMLElement>(".timeline-ruler")!.scrollLeft).toBe(0);
+  });
+
+  it("preserves a visible playhead offset when a clip becomes naturally sized", () => {
+    mockTimelineSize(200);
+    const state = timelineState([300_000, 9_700_000]);
+    const { container, rerender } = render(
+      <Timeline
+        state={state}
+        playheadUs={300_000}
+        zoom={1}
+        onSeek={vi.fn()}
+        onSelect={vi.fn()}
+        onEdit={vi.fn()}
+      />,
+    );
+    const track = container.querySelector<HTMLElement>(".timeline-track")!;
+
+    expect(screen.getByLabelText("Clip 1, 1x").style.width).toBe("16px");
+    rerender(
+      <Timeline
+        state={state}
+        playheadUs={300_000}
+        zoom={4}
+        onSeek={vi.fn()}
+        onSelect={vi.fn()}
+        onEdit={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText("Clip 1, 1x").style.width).toBe("24px");
+    expect(screen.getByLabelText("Clip 2, 1x").style.width).toBe("776px");
+    expect(container.querySelector<HTMLElement>(".timeline-content")!.style.width).toBe("800px");
+    expect(container.querySelector<HTMLElement>(".playhead")!.style.left).toBe("24px");
+    expect(track.scrollLeft).toBe(8);
+    expect(container.querySelector<HTMLElement>(".timeline-ruler")!.scrollLeft).toBe(8);
   });
 
   it("preserves the viewport-center time when the playhead is offscreen", () => {
@@ -247,9 +282,9 @@ describe("Timeline", () => {
       />,
     );
 
-    expect(screen.getByLabelText("Clip 1, 1x").style.width).toBe("512px");
-    expect(container.querySelector<HTMLElement>(".playhead")!.style.left).toBe("512px");
-    expect(container.querySelector<HTMLElement>("[data-time-us='100000']")!.style.left).toBe("512px");
+    expect(screen.getByLabelText("Clip 1, 1x").style.width).toBe("192px");
+    expect(container.querySelector<HTMLElement>(".playhead")!.style.left).toBe("192px");
+    expect(container.querySelector<HTMLElement>("[data-time-us='100000']")!.style.left).toBe("192px");
     expect(container.querySelector<HTMLElement>(".timeline-ruler-content")!.style.width).toBe("19200px");
   });
 
