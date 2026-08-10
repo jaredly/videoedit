@@ -5,11 +5,12 @@ import {
   deleteSelectedClip,
   selectClip,
   setClipSpeed,
+  setAnnotation,
   setSelectedClipSpeed,
   splitClip,
 } from "../domain/clips";
 import { createHistory, pushHistory, redo, undo, type History } from "../domain/history";
-import type { Clip, EditState, Speed } from "../domain/types";
+import type { AnnotationSettings, Clip, EditState, Speed } from "../domain/types";
 
 type EditorSession = {
   mediaId: string;
@@ -34,6 +35,10 @@ export function useEditorState() {
     (clipId: string, speed: Speed) => edit((state) => setClipSpeed(state, clipId, speed)),
     [edit],
   );
+  const setAnnotationSettings = useCallback(
+    (annotation: AnnotationSettings | null) => edit((state) => setAnnotation(state, annotation)),
+    [edit],
+  );
   const select = useCallback((clipId: string | null) => {
     setHistory((current) => ({ ...current, present: selectClip(current.present, clipId) }));
   }, [setHistory]);
@@ -43,8 +48,13 @@ export function useEditorState() {
     setSession({ mediaId, history: createHistory(initial) });
   }, []);
 
-  const restore = useCallback((mediaId: string, sourceDurationUs: number, clips: Clip[]) => {
-    const restored = createRestoredState(sourceDurationUs, clips);
+  const restore = useCallback((
+    mediaId: string,
+    sourceDurationUs: number,
+    clips: Clip[],
+    annotation: AnnotationSettings | null = null,
+  ) => {
+    const restored = createRestoredState(sourceDurationUs, clips, annotation);
     setSession({ mediaId, history: createHistory(restored) });
   }, []);
 
@@ -62,6 +72,7 @@ export function useEditorState() {
     remove,
     setSpeed,
     setSpeedForClip,
+    setAnnotation: setAnnotationSettings,
     select,
     undo: useCallback(() => setHistory(undo), [setHistory]),
     redo: useCallback(() => setHistory(redo), [setHistory]),

@@ -15,7 +15,12 @@ function timelineState(durationsUs: number[]): EditState {
     sourceStartUs += durationUs;
     return clip;
   });
-  return { sourceDurationUs: sourceStartUs, clips, selectedClipId: clips[0]?.id ?? null };
+  return {
+    sourceDurationUs: sourceStartUs,
+    clips,
+    annotation: null,
+    selectedClipId: clips[0]?.id ?? null,
+  };
 }
 
 function mockTimelineSize(initialWidth: number) {

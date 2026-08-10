@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Clapperboard, FolderOpen } from "lucide-react";
-import { hasEdits, persistentClipSnapshot, selectedClip } from "./domain/clips";
+import { annotationLabel } from "./domain/annotation";
+import { hasEdits, persistentEditSnapshot, selectedClip } from "./domain/clips";
 import { outputToSource } from "./domain/time";
 import { EditToolbar } from "./components/EditToolbar";
 import { ClipSpeedDialog } from "./components/ClipSpeedDialog";
+import { AnnotationDialog } from "./components/AnnotationDialog";
 import { EditorToolbar } from "./components/EditorToolbar";
 import { ExportDialog } from "./components/ExportDialog";
 import { ProjectErrorDialog } from "./components/ProjectErrorDialog";
@@ -15,7 +17,12 @@ import { useEditedPlayback } from "./hooks/useEditedPlayback";
 import { useEditorState } from "./hooks/useEditorState";
 import { useExport } from "./hooks/useExport";
 import { useMediaSession } from "./hooks/useMediaSession";
-import { defaultMediaClient, type MediaClient } from "./media/client";
+import {
+  FALLBACK_ANNOTATION_FONTS,
+  defaultMediaClient,
+  type MediaClient,
+} from "./media/client";
+import type { AnnotationFontOption, AnnotationSettings } from "./domain/types";
 
 export default function App({ client = defaultMediaClient }: { client?: MediaClient }) {
   const session = useMediaSession(client);
@@ -25,10 +32,15 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
   const exporting = useExport(client);
   const [timelineZoom, setTimelineZoom] = useState(MIN_TIMELINE_ZOOM);
   const [speedDialogClipId, setSpeedDialogClipId] = useState<string | null>(null);
+  const [annotationDialogOpen, setAnnotationDialogOpen] = useState(false);
+  const [annotationFonts, setAnnotationFonts] = useState<AnnotationFontOption[] | null>(null);
+  const [annotationFontError, setAnnotationFontError] = useState<string | null>(null);
   const speedDialogTrigger = useRef<HTMLButtonElement | null>(null);
+  const annotationDialogTrigger = useRef<HTMLButtonElement | null>(null);
   const selected = editor.state ? selectedClip(editor.state) : null;
   const speedDialogClip = editor.state?.clips.find((clip) => clip.id === speedDialogClipId) ?? null;
   const mappedPlayhead = editor.state ? outputToSource(editor.state.clips, playback.playheadUs) : null;
+  const currentAnnotationLabel = mappedPlayhead ? annotationLabel(mappedPlayhead) : null;
   const canSplit = Boolean(
     selected &&
     mappedPlayhead?.clip.id === selected.id &&
@@ -36,9 +48,9 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
     mappedPlayhead.sourceTimeUs < selected.sourceEndUs,
   );
   const dirty = Boolean(editor.state && (
-    session.savedClipSnapshot === null
+    session.savedEditSnapshot === null
       ? hasEdits(editor.state)
-      : persistentClipSnapshot(editor.state.clips) !== session.savedClipSnapshot
+      : persistentEditSnapshot(editor.state.clips, editor.state.annotation) !== session.savedEditSnapshot
   ));
 
   const updateTimelineZoom = useCallback((requestedZoom: number) => {
@@ -65,7 +77,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
     const loaded = await session.chooseProject();
     if (!loaded) return;
     try {
-      editor.restore(loaded.media.mediaId, loaded.media.durationUs, loaded.clips);
+      editor.restore(loaded.media.mediaId, loaded.media.durationUs, loaded.clips, loaded.annotation);
       session.installProject(loaded);
     } catch (error) {
       session.reportError(error);
@@ -74,7 +86,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
 
   const saveProject = useCallback(async () => {
     if (!editor.state) return;
-    await session.saveProject(editor.state.clips);
+    await session.saveProject(editor.state.clips, editor.state.annotation);
   }, [editor.state, session]);
 
   const split = useCallback(() => {
@@ -100,9 +112,44 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
     dismissSpeedDialog();
   }, [dismissSpeedDialog, editor, speedDialogClipId]);
 
+  const dismissAnnotationDialog = useCallback(() => {
+    const trigger = annotationDialogTrigger.current;
+    setAnnotationDialogOpen(false);
+    window.setTimeout(() => {
+      if (trigger?.isConnected) trigger.focus();
+    }, 0);
+  }, []);
+
+  const openAnnotationDialog = useCallback((trigger: HTMLButtonElement) => {
+    if (!session.media || session.error || speedDialogClipId || exporting.status !== "idle") return;
+    annotationDialogTrigger.current = trigger;
+    setAnnotationDialogOpen(true);
+    if (annotationFonts) return;
+    setAnnotationFontError(null);
+    void client.listAnnotationFonts().then((fonts) => {
+      if (fonts.length === 0) throw new Error("No system fonts were found.");
+      setAnnotationFonts(fonts);
+    }).catch((error) => {
+      setAnnotationFonts(FALLBACK_ANNOTATION_FONTS.map((font) => ({ ...font })));
+      setAnnotationFontError(
+        `System fonts could not be loaded. Using fallback choices. ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }, [annotationFonts, client, exporting.status, session.error, session.media, speedDialogClipId]);
+
+  const applyAnnotation = useCallback((settings: AnnotationSettings) => {
+    editor.setAnnotation(settings);
+    dismissAnnotationDialog();
+  }, [dismissAnnotationDialog, editor]);
+
+  const removeAnnotation = useCallback(() => {
+    editor.setAnnotation(null);
+    dismissAnnotationDialog();
+  }, [dismissAnnotationDialog, editor]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (speedDialogClipId) return;
+      if (speedDialogClipId || annotationDialogOpen) return;
       const target = event.target;
       if (target instanceof Element && target.matches("input, textarea, select, [contenteditable='true']")) return;
       if (event.metaKey && event.key.toLowerCase() === "s") {
@@ -124,7 +171,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editor, playback, saveProject, speedDialogClipId, split]);
+  }, [annotationDialogOpen, editor, playback, saveProject, speedDialogClipId, split]);
 
   useEffect(() => {
     if (speedDialogClipId && !speedDialogClip) dismissSpeedDialog();
@@ -150,13 +197,32 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
         canUndo={editor.canUndo}
         canRedo={editor.canRedo}
         canSave={Boolean(session.media && editor.state)}
-        canExport={Boolean(session.media && editor.state?.clips.length && exporting.status !== "exporting")}
+        canAnnotate={Boolean(
+          session.media &&
+          !session.error &&
+          exporting.status === "idle" &&
+          !speedDialogClipId
+        )}
+        hasAnnotation={Boolean(editor.state?.annotation)}
+        canExport={Boolean(
+          session.media &&
+          !session.error &&
+          editor.state?.clips.length &&
+          exporting.status !== "exporting" &&
+          !annotationDialogOpen &&
+          !speedDialogClipId
+        )}
         onOpenVideo={() => void openVideo()}
         onOpenProject={() => void openProject()}
         onSave={() => void saveProject()}
+        onAnnotation={openAnnotationDialog}
         onUndo={editor.undo}
         onRedo={editor.redo}
-        onExport={() => { if (session.media && editor.state) void exporting.start(session.media.mediaId, editor.state.clips); }}
+        onExport={() => {
+          if (session.media && editor.state) {
+            void exporting.start(session.media.mediaId, editor.state.clips, editor.state.annotation);
+          }
+        }}
       />
 
       {!session.media || !editor.state || !session.videoUrl ? (
@@ -177,6 +243,8 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
               mediaWidth={session.media.width}
               mediaHeight={session.media.height}
               preview={session.preview}
+              annotation={editor.state.annotation}
+              annotationLabel={currentAnnotationLabel}
               onDecodeError={() => void session.preparePreview()}
               onCancelPreview={() => void session.cancelPreview()}
             />
@@ -229,7 +297,19 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
           onDismiss={dismissSpeedDialog}
         />
       )}
-      {session.media && session.error && (
+      {annotationDialogOpen && session.media && editor.state && (
+        <AnnotationDialog
+          settings={editor.state.annotation}
+          fonts={annotationFonts}
+          fontError={annotationFontError}
+          mediaWidth={session.media.width}
+          mediaHeight={session.media.height}
+          onApply={applyAnnotation}
+          onRemove={removeAnnotation}
+          onDismiss={dismissAnnotationDialog}
+        />
+      )}
+      {session.media && session.error && !speedDialogClipId && !annotationDialogOpen && (
         <ProjectErrorDialog message={session.error} onDismiss={session.dismissError} />
       )}
     </main>

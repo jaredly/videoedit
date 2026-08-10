@@ -4,15 +4,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use super::{
-    error::MediaError, model::ClipInput, paths::SourceFingerprint, validate::validate_project_clips,
+    annotation::validate_annotation_fields,
+    error::MediaError,
+    model::{AnnotationInput, ClipInput},
+    paths::SourceFingerprint,
+    validate::validate_project_clips,
 };
 
 const PROJECT_FORMAT: &str = "videoedit-project";
-const PROJECT_VERSION: u64 = 1;
+const PROJECT_VERSION: u64 = 2;
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +25,7 @@ pub struct ProjectData {
     pub source_fingerprint: SourceFingerprint,
     pub source_duration_us: i64,
     pub clips: Vec<ClipInput>,
+    pub annotation: Option<AnnotationInput>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -47,6 +52,31 @@ struct ProjectTimelineV1 {
     clips: Vec<ClipInput>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectDocumentV2 {
+    format: String,
+    version: u64,
+    source: ProjectSourceV1,
+    timeline: ProjectTimelineV2,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectTimelineV2 {
+    source_duration_us: i64,
+    clips: Vec<ClipInput>,
+    #[serde(deserialize_with = "deserialize_annotation")]
+    annotation: Option<AnnotationInput>,
+}
+
+fn deserialize_annotation<'de, D>(deserializer: D) -> Result<Option<AnnotationInput>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
 fn invalid_project(message: impl Into<String>) -> MediaError {
     MediaError::InvalidProject(message.into())
 }
@@ -62,7 +92,35 @@ fn validate_data(data: &ProjectData) -> Result<(), MediaError> {
     }
     validate_project_clips(&data.clips, data.source_duration_us)
         .map_err(|error| invalid_project(error.to_string()))?;
+    if let Some(annotation) = &data.annotation {
+        validate_annotation_fields(annotation)
+            .map_err(|error| invalid_project(error.to_string()))?;
+    }
     Ok(())
+}
+
+fn project_data(
+    source: ProjectSourceV1,
+    source_duration_us: i64,
+    clips: Vec<ClipInput>,
+    annotation: Option<AnnotationInput>,
+) -> Result<ProjectData, MediaError> {
+    let modified_ns = source
+        .modified_unix_ns
+        .parse::<u128>()
+        .map_err(|_| invalid_project("the source modification time is invalid"))?;
+    let data = ProjectData {
+        source_path: PathBuf::from(source.path),
+        source_fingerprint: SourceFingerprint {
+            size: source.size_bytes,
+            modified_ns,
+        },
+        source_duration_us,
+        clips,
+        annotation,
+    };
+    validate_data(&data)?;
+    Ok(data)
 }
 
 pub fn parse_document(contents: &[u8]) -> Result<ProjectData, MediaError> {
@@ -82,28 +140,31 @@ pub fn parse_document(contents: &[u8]) -> Result<ProjectData, MediaError> {
         .get("version")
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| invalid_project("the project version is missing or invalid"))?;
-    if version != PROJECT_VERSION {
-        return Err(MediaError::UnsupportedProjectVersion(version));
+    match version {
+        1 => {
+            let document: ProjectDocumentV1 = serde_json::from_value(value).map_err(|error| {
+                invalid_project(format!("the version 1 schema is invalid: {error}"))
+            })?;
+            project_data(
+                document.source,
+                document.timeline.source_duration_us,
+                document.timeline.clips,
+                None,
+            )
+        }
+        2 => {
+            let document: ProjectDocumentV2 = serde_json::from_value(value).map_err(|error| {
+                invalid_project(format!("the version 2 schema is invalid: {error}"))
+            })?;
+            project_data(
+                document.source,
+                document.timeline.source_duration_us,
+                document.timeline.clips,
+                document.timeline.annotation,
+            )
+        }
+        _ => Err(MediaError::UnsupportedProjectVersion(version)),
     }
-
-    let document: ProjectDocumentV1 = serde_json::from_value(value)
-        .map_err(|error| invalid_project(format!("the version 1 schema is invalid: {error}")))?;
-    let modified_ns = document
-        .source
-        .modified_unix_ns
-        .parse::<u128>()
-        .map_err(|_| invalid_project("the source modification time is invalid"))?;
-    let data = ProjectData {
-        source_path: PathBuf::from(document.source.path),
-        source_fingerprint: SourceFingerprint {
-            size: document.source.size_bytes,
-            modified_ns,
-        },
-        source_duration_us: document.timeline.source_duration_us,
-        clips: document.timeline.clips,
-    };
-    validate_data(&data)?;
-    Ok(data)
 }
 
 fn serialize_document(data: &ProjectData) -> Result<Vec<u8>, MediaError> {
@@ -112,7 +173,7 @@ fn serialize_document(data: &ProjectData) -> Result<Vec<u8>, MediaError> {
         .source_path
         .to_str()
         .ok_or_else(|| invalid_project("the source path is not valid UTF-8"))?;
-    let document = ProjectDocumentV1 {
+    let document = ProjectDocumentV2 {
         format: PROJECT_FORMAT.into(),
         version: PROJECT_VERSION,
         source: ProjectSourceV1 {
@@ -120,9 +181,10 @@ fn serialize_document(data: &ProjectData) -> Result<Vec<u8>, MediaError> {
             size_bytes: data.source_fingerprint.size,
             modified_unix_ns: data.source_fingerprint.modified_ns.to_string(),
         },
-        timeline: ProjectTimelineV1 {
+        timeline: ProjectTimelineV2 {
             source_duration_us: data.source_duration_us,
             clips: data.clips.clone(),
+            annotation: data.annotation.clone(),
         },
     };
     let mut serialized = serde_json::to_vec_pretty(&document)
@@ -238,6 +300,7 @@ pub fn save_project(path: &Path, data: &ProjectData) -> Result<PathBuf, MediaErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::model::AnnotationPosition;
 
     fn clip(id: &str, start: i64, end: i64, speed: f64) -> ClipInput {
         ClipInput {
@@ -257,11 +320,12 @@ mod tests {
             },
             source_duration_us: 12_000_000,
             clips,
+            annotation: None,
         }
     }
 
     #[test]
-    fn round_trips_version_one_with_custom_speed_and_empty_timeline() {
+    fn writes_version_two_and_round_trips_custom_speed_and_empty_timeline() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("r\u{e9}cording source.mov");
         fs::write(&source, b"source").unwrap();
@@ -281,9 +345,28 @@ mod tests {
         let contents = fs::read_to_string(&project).unwrap();
         assert!(contents.ends_with("}\n"));
         assert!(contents.contains("\"format\": \"videoedit-project\""));
+        assert!(contents.contains("\"version\": 2"));
+        assert!(contents.contains("\"annotation\": null"));
         assert!(contents.contains("\"modifiedUnixNs\": \"1786183265123456789\""));
         let (_, loaded) = load_project(&project).unwrap();
         assert_eq!(loaded, expected);
+
+        let annotated = ProjectData {
+            annotation: Some(AnnotationInput {
+                font_family: "Helvetica".into(),
+                font_size_px: 52,
+                color: "#7fd1b9".into(),
+                bold: true,
+                position: AnnotationPosition::TopCenter,
+                margin_px: 24,
+            }),
+            ..expected.clone()
+        };
+        save_project(&project, &annotated).unwrap();
+        let contents = fs::read_to_string(&project).unwrap();
+        assert!(contents.contains("\"fontFamily\": \"Helvetica\""));
+        assert!(contents.contains("\"position\": \"top-center\""));
+        assert_eq!(load_project(&project).unwrap().1, annotated);
 
         let empty = data(fs::canonicalize(&source).unwrap(), vec![]);
         save_project(&project, &empty).unwrap();
@@ -307,13 +390,14 @@ mod tests {
           "timeline":{"sourceDurationUs":1000000,"clips":[]}
         }"#;
         assert!(parse_document(base.as_bytes()).is_ok());
+        assert_eq!(parse_document(base.as_bytes()).unwrap().annotation, None);
         assert!(matches!(
             parse_document(base.replace("videoedit-project", "other").as_bytes()),
             Err(MediaError::InvalidProject(_))
         ));
         assert!(matches!(
-            parse_document(base.replace("\"version\":1", "\"version\":2").as_bytes()),
-            Err(MediaError::UnsupportedProjectVersion(2))
+            parse_document(base.replace("\"version\":1", "\"version\":3").as_bytes()),
+            Err(MediaError::UnsupportedProjectVersion(3))
         ));
         assert!(matches!(
             parse_document(
@@ -328,6 +412,22 @@ mod tests {
         ));
         assert!(matches!(
             parse_document(base.replace("1000000", "9007199254740992").as_bytes()),
+            Err(MediaError::InvalidProject(_))
+        ));
+        let version_two = base
+            .replace("\"version\":1", "\"version\":2")
+            .replace("\"clips\":[]", "\"clips\":[],\"annotation\":null");
+        assert!(parse_document(version_two.as_bytes()).is_ok());
+        assert!(matches!(
+            parse_document(
+                version_two
+                    .replace("\"annotation\":null", "\"annotation\":null,\"extra\":true")
+                    .as_bytes()
+            ),
+            Err(MediaError::InvalidProject(_))
+        ));
+        assert!(matches!(
+            parse_document(version_two.replace(",\"annotation\":null", "").as_bytes()),
             Err(MediaError::InvalidProject(_))
         ));
     }

@@ -26,6 +26,7 @@ const loadedProject: LoadedProject = {
     { id: "saved-first", sourceStartUs: 0, sourceEndUs: 4_000_000, speed: 1 },
     { id: "saved-last", sourceStartUs: 7_000_000, sourceEndUs: 12_000_000, speed: 1.25 },
   ],
+  annotation: null,
 };
 
 function mockClient(): MediaClient & { emitExport: (event: ExportProgress) => void } {
@@ -34,6 +35,9 @@ function mockClient(): MediaClient & { emitExport: (event: ExportProgress) => vo
     openMedia: vi.fn().mockResolvedValue(media),
     openProject: vi.fn().mockResolvedValue(loadedProject),
     saveProject: vi.fn().mockResolvedValue(project),
+    listAnnotationFonts: vi.fn().mockResolvedValue([
+      { family: "Helvetica", supportsBold: true },
+    ]),
     preparePreview: vi.fn().mockResolvedValue({ exportId: null, previewPath: "/tmp/proxy.mp4" }),
     chooseExportPath: vi.fn().mockResolvedValue("/tmp/field-recording-edited.mp4"),
     startExport: vi.fn().mockResolvedValue({ exportId: "export-1" }),
@@ -233,13 +237,17 @@ describe("App", () => {
     fireEvent.keyDown(window, { key: "s", metaKey: true });
     await waitFor(() => expect(client.saveProject).toHaveBeenCalledTimes(1));
     expect(screen.getByLabelText("Save project")).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "4x" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add annotation" }));
+    await screen.findByRole("dialog", { name: "Add annotation" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     pending.resolve(project);
 
     await waitFor(() => expect(screen.getByLabelText("Save project")).toBeEnabled());
     expect(screen.getByTitle("field-recording.videoedit * / field-recording.mov")).toBeInTheDocument();
     expect(vi.mocked(client.saveProject).mock.calls[0][1][1].speed).toBe(1);
-    expect(screen.getByLabelText("Clip 2, 4x")).toBeInTheDocument();
+    expect(vi.mocked(client.saveProject).mock.calls[0][2]).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit annotation" })).toBeInTheDocument();
   });
 
   it("preserves the current editor when project loading fails", async () => {
@@ -279,7 +287,63 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
     expect(screen.getByTitle("field-recording.videoedit / field-recording.mov")).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("Save project"));
-    await waitFor(() => expect(client.saveProject).toHaveBeenCalledWith("project-media-1", []));
+    await waitFor(() => expect(client.saveProject).toHaveBeenCalledWith("project-media-1", [], null));
+  });
+
+  it("adds, saves, undoes, redoes, and exports an annotation", async () => {
+    const client = mockClient();
+    render(<App client={client} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open video" }));
+    await screen.findByText("field-recording.mov");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add annotation" }));
+    await screen.findByRole("dialog", { name: "Add annotation" });
+    await waitFor(() => expect(client.listAnnotationFonts).toHaveBeenCalledOnce());
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Font size" }), {
+      target: { value: "48" },
+    });
+    fireEvent.change(screen.getByLabelText("Color"), { target: { value: "#00FF00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Top left" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Edge margin" }), {
+      target: { value: "16" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+
+    const expectedAnnotation = {
+      fontFamily: "Helvetica",
+      fontSizePx: 48,
+      color: "#00ff00",
+      bold: true,
+      position: "top-left",
+      marginPx: 16,
+    };
+    expect(await screen.findByRole("button", { name: "Edit annotation" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTitle("field-recording.mov *")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Save project"));
+    await waitFor(() => expect(client.saveProject).toHaveBeenCalledWith(
+      "media-1",
+      [expect.objectContaining({ id: expect.any(String), speed: 1 })],
+      expectedAnnotation,
+    ));
+    fireEvent.click(screen.getByLabelText("Undo"));
+    expect(screen.getByRole("button", { name: "Add annotation" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    fireEvent.click(screen.getByLabelText("Redo"));
+    expect(screen.getByRole("button", { name: "Edit annotation" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    await waitFor(() => expect(client.startExport).toHaveBeenCalledWith(
+      "media-1",
+      [expect.objectContaining({ speed: 1 })],
+      expectedAnnotation,
+      "/tmp/field-recording-edited.mp4",
+    ));
   });
 
   it("starts export and presents successful completion", async () => {

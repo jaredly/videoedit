@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Clip, ExportProgress, ExportStatus } from "../domain/types";
+import type { AnnotationSettings, Clip, ExportProgress, ExportStatus } from "../domain/types";
 import type { MediaClient } from "../media/client";
 
 export function useExport(client: MediaClient) {
@@ -24,7 +24,13 @@ export function useExport(client: MediaClient) {
     return () => dispose();
   }, [client]);
 
-  const start = useCallback(async (mediaId: string, clips: Clip[]) => {
+  const start = useCallback(async (
+    mediaId: string,
+    clips: Clip[],
+    annotation: AnnotationSettings | null,
+  ) => {
+    const submittedClips = clips.map((clip) => ({ ...clip }));
+    const submittedAnnotation = annotation ? { ...annotation } : null;
     try {
       const path = await client.chooseExportPath(mediaId);
       if (!path) return;
@@ -32,7 +38,7 @@ export function useExport(client: MediaClient) {
       setProgress(0);
       setError(null);
       setDestination(null);
-      const started = await client.startExport(mediaId, clips, path);
+      const started = await client.startExport(mediaId, submittedClips, submittedAnnotation, path);
       exportId.current = started.exportId;
     } catch (reason) {
       setStatus("failed");

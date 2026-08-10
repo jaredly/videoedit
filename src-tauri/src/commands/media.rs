@@ -6,15 +6,24 @@ use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 use crate::media::{
-    asset,
+    annotation, asset,
     error::{CommandError, MediaError},
     executor,
     export::{ExportOutcome, export_media},
-    model::{ClipInput, ExportProgress, ExportStarted, MediaDescriptor, PreviewPreparation},
+    model::{
+        AnnotationInput, ClipInput, ExportProgress, ExportStarted, MediaDescriptor,
+        PreviewPreparation,
+    },
     paths::{canonical_source, fingerprint, validate_destination},
     registry::AppState,
     validate::validate_clips,
 };
+
+#[tauri::command]
+pub fn list_annotation_fonts()
+-> Result<Vec<crate::media::model::AnnotationFontOption>, CommandError> {
+    annotation::list_fonts().map_err(Into::into)
+}
 
 #[tauri::command]
 pub async fn open_media(
@@ -121,6 +130,7 @@ pub async fn prepare_preview(
             let result = export_media(
                 &record.path,
                 &clips,
+                None,
                 &destination,
                 &worker_id,
                 cancel,
@@ -233,6 +243,7 @@ pub async fn start_export(
     state: State<'_, AppState>,
     media_id: String,
     clips: Vec<ClipInput>,
+    annotation: Option<AnnotationInput>,
     destination: PathBuf,
 ) -> Result<ExportStarted, CommandError> {
     let mut registry = state
@@ -250,6 +261,18 @@ pub async fn start_export(
         return Err(MediaError::SourceChanged.into());
     }
     validate_clips(&clips, record.descriptor.duration_us)?;
+    if let Some(settings) = &annotation {
+        annotation::validate_annotation(
+            settings,
+            record.descriptor.width,
+            record.descriptor.height,
+        )?;
+        #[cfg(target_os = "macos")]
+        annotation::resolve_font(settings)?;
+        #[cfg(not(target_os = "macos"))]
+        return Err(MediaError::UnsupportedPlatform.into());
+        annotation::build_annotation_cues(&clips)?;
+    }
     let (export_id, cancel) = registry.start_export(&media_id)?;
     drop(registry);
 
@@ -268,6 +291,7 @@ pub async fn start_export(
             let result = export_media(
                 &record.path,
                 &clips,
+                annotation.as_ref(),
                 &destination,
                 &worker_id,
                 cancel.clone(),

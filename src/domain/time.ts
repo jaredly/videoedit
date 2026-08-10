@@ -5,6 +5,7 @@ export type MappedTime = {
   clipIndex: number;
   outputTimeUs: number;
   sourceTimeUs: number;
+  retainedTimeUs: number;
 };
 
 export function clipOutputDurationUs(clip: Clip): number {
@@ -15,11 +16,16 @@ export function outputDurationUs(clips: Clip[]): number {
   return clips.reduce((duration, clip) => duration + clipOutputDurationUs(clip), 0);
 }
 
+export function retainedSourceDurationUs(clips: Clip[]): number {
+  return clips.reduce((duration, clip) => duration + clip.sourceEndUs - clip.sourceStartUs, 0);
+}
+
 export function outputToSource(clips: Clip[], requestedOutputUs: number): MappedTime | null {
   if (clips.length === 0 || !Number.isFinite(requestedOutputUs)) return null;
   const total = outputDurationUs(clips);
   const outputTimeUs = Math.max(0, Math.min(Math.round(requestedOutputUs), total));
   let cursor = 0;
+  let retainedCursor = 0;
   for (let index = 0; index < clips.length; index += 1) {
     const clip = clips[index];
     const duration = clipOutputDurationUs(clip);
@@ -27,14 +33,17 @@ export function outputToSource(clips: Clip[], requestedOutputUs: number): Mapped
     if (outputTimeUs < end || index === clips.length - 1) {
       const within = Math.min(outputTimeUs - cursor, duration);
       const mappedSourceUs = Math.round(clip.sourceStartUs + within * clip.speed);
+      const sourceTimeUs = Math.max(clip.sourceStartUs, Math.min(clip.sourceEndUs, mappedSourceUs));
       return {
         clip,
         clipIndex: index,
         outputTimeUs,
-        sourceTimeUs: Math.max(clip.sourceStartUs, Math.min(clip.sourceEndUs, mappedSourceUs)),
+        sourceTimeUs,
+        retainedTimeUs: retainedCursor + sourceTimeUs - clip.sourceStartUs,
       };
     }
     cursor = end;
+    retainedCursor += clip.sourceEndUs - clip.sourceStartUs;
   }
   return null;
 }
@@ -42,14 +51,23 @@ export function outputToSource(clips: Clip[], requestedOutputUs: number): Mapped
 export function sourceToOutput(clips: Clip[], sourceTimeUs: number): MappedTime | null {
   if (!Number.isFinite(sourceTimeUs)) return null;
   let cursor = 0;
+  let retainedCursor = 0;
   for (let index = 0; index < clips.length; index += 1) {
     const clip = clips[index];
     const isLastEnd = index === clips.length - 1 && sourceTimeUs === clip.sourceEndUs;
     if (sourceTimeUs >= clip.sourceStartUs && (sourceTimeUs < clip.sourceEndUs || isLastEnd)) {
       const outputTimeUs = cursor + Math.round((sourceTimeUs - clip.sourceStartUs) / clip.speed);
-      return { clip, clipIndex: index, outputTimeUs, sourceTimeUs: Math.round(sourceTimeUs) };
+      const roundedSourceTimeUs = Math.round(sourceTimeUs);
+      return {
+        clip,
+        clipIndex: index,
+        outputTimeUs,
+        sourceTimeUs: roundedSourceTimeUs,
+        retainedTimeUs: retainedCursor + roundedSourceTimeUs - clip.sourceStartUs,
+      };
     }
     cursor += clipOutputDurationUs(clip);
+    retainedCursor += clip.sourceEndUs - clip.sourceStartUs;
   }
   return null;
 }

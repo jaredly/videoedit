@@ -14,7 +14,7 @@
 
 * { box-sizing: border-box; }
 html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { color: inherit; }
 
 .app-shell { display: grid; grid-template-rows: 48px 1fr; width: 100%; height: 100%; min-width: 760px; background: #101315; }
@@ -26,6 +26,7 @@ button { color: inherit; }
 .toolbar-button, .icon-button, .edit-command, .transport-play { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 5px; background: transparent; cursor: default; }
 .toolbar-button.with-label { width: auto; gap: 7px; padding: 0 9px; }
 .toolbar-button:hover:not(:disabled), .icon-button:hover:not(:disabled), .edit-command:hover:not(:disabled), .transport-play:hover:not(:disabled) { border-color: #3a4247; background: #292f33; }
+.toolbar-button.active { color: #fff; border-color: #7a4a40; background: #4b2d27; }
 button:disabled { color: #626b71; cursor: default; }
 .file-title { flex: 1 1 auto; min-width: 0; margin: 0 auto; overflow: hidden; color: #bcc4c9; font-size: 12px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 .primary-button, .secondary-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 32px; padding: 0 13px; border: 1px solid transparent; border-radius: 5px; font-weight: 650; font-size: 12px; cursor: default; }
@@ -45,6 +46,8 @@ button:disabled { color: #626b71; cursor: default; }
 .preview-column { display: grid; grid-template-rows: minmax(0, 1fr) 28px 48px; min-height: 0; padding: 16px 18px 0; background: #121517; }
 .preview-stage { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid #292f33; border-radius: 4px; background: #050606; box-shadow: 0 8px 28px rgb(0 0 0 / 22%); }
 .preview-stage video { display: block; min-width: 1px; min-height: 1px; object-fit: fill; background: #050606; }
+.video-annotation-overlay { position: absolute; display: grid; overflow: hidden; pointer-events: none; }
+.video-annotation-overlay span { display: block; max-width: 100%; overflow: hidden; line-height: 1.15; text-overflow: clip; text-shadow: 0 1px 3px rgb(0 0 0 / 95%), 0 0 2px rgb(0 0 0 / 85%); white-space: nowrap; }
 .preview-status { position: absolute; display: grid; grid-template-columns: auto auto minmax(100px, 220px) auto; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #40484d; border-radius: 6px; background: rgb(25 29 32 / 94%); font-size: 12px; }
 .preview-status.error { grid-template-columns: auto minmax(120px, 420px); color: #ffb2a3; }
 .preview-status progress, .export-meter progress { overflow: hidden; height: 6px; border: 0; border-radius: 3px; accent-color: var(--accent); }
@@ -104,6 +107,30 @@ button:disabled { color: #626b71; cursor: default; }
 .speed-input[aria-invalid="true"] { border-color: #d56a55; }
 .clip-speed-dialog .dialog-error, .clip-speed-dialog .dialog-actions { grid-column: auto; }
 .clip-speed-dialog .dialog-error { margin: 2px 0 0; }
+.annotation-dialog { width: min(520px, calc(100vw - 40px)); max-height: calc(100vh - 40px); overflow: auto; padding: 20px; border: 1px solid #485056; border-radius: 7px; background: #202529; box-shadow: 0 18px 60px rgb(0 0 0 / 46%); }
+.annotation-dialog h2 { margin: 0 0 16px; font-size: 16px; letter-spacing: 0; }
+.annotation-dialog form { display: grid; grid-template-columns: 116px minmax(0, 1fr); align-items: center; gap: 10px 12px; }
+.annotation-dialog form > label, .annotation-field-label { color: #cbd2d6; font-size: 12px; font-weight: 650; }
+.annotation-dialog select, .annotation-dialog input[type="number"], .annotation-dialog input[type="text"], .annotation-color-control input:not([type="color"]) { width: 100%; height: 34px; padding: 0 9px; border: 1px solid #4a5359; border-radius: 5px; outline: none; color: #eef1f2; background: #15191b; }
+.annotation-dialog select:focus, .annotation-dialog input:focus { border-color: #df765f; box-shadow: 0 0 0 2px rgb(232 93 63 / 20%); }
+.unit-input { display: grid; grid-template-columns: minmax(0, 1fr) 28px; align-items: center; color: var(--muted); font-size: 11px; }
+.annotation-color-control { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: center; gap: 8px; }
+.annotation-color-control input[type="color"] { width: 36px; height: 32px; padding: 2px; border: 1px solid #4a5359; border-radius: 5px; background: #15191b; }
+.checkbox-control { display: inline-flex; width: fit-content; align-items: center; gap: 8px; font-weight: 400 !important; }
+.checkbox-control input { width: 15px; height: 15px; accent-color: var(--accent); }
+.position-picker { display: grid; grid-template-columns: repeat(3, 34px); grid-template-rows: repeat(3, 30px); width: fit-content; overflow: hidden; border: 1px solid #485056; border-radius: 5px; }
+.position-picker button { display: grid; place-items: center; padding: 0; border: 0; border-right: 1px solid #485056; border-bottom: 1px solid #485056; background: #181c1f; }
+.position-picker button:nth-child(3n) { border-right: 0; }
+.position-picker button:nth-child(n+7) { border-bottom: 0; }
+.position-picker button span { width: 6px; height: 6px; border-radius: 50%; background: #7f8a90; }
+.position-picker button.active { background: #5b3229; }
+.position-picker button.active span { background: #fff; }
+.annotation-message { grid-column: 2; min-height: 30px; }
+.annotation-message p { margin: 0; overflow-wrap: anywhere; color: #d7a897; font-size: 11px; line-height: 1.35; }
+.annotation-message .dialog-error { margin-top: 4px; color: #ffb09f; }
+.annotation-dialog-actions { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 8px; margin-top: 2px; }
+.danger-button { min-height: 32px; padding: 0 10px; border: 1px solid #6a4239; border-radius: 5px; color: #f2aa9b; background: #352520; font-size: 12px; }
+.danger-button:hover { background: #432a24; }
 .project-error-dialog { display: grid; grid-template-columns: 38px minmax(220px, 360px); gap: 8px 13px; width: min(450px, calc(100vw - 40px)); padding: 20px; border: 1px solid #485056; border-radius: 7px; background: #202529; box-shadow: 0 18px 60px rgb(0 0 0 / 46%); }
 .project-error-dialog h2 { align-self: center; margin: 0; font-size: 16px; letter-spacing: 0; }
 .project-error-dialog p { grid-column: 2; margin: 4px 0 0; overflow-wrap: anywhere; color: #ffb09f; font-size: 12px; line-height: 1.45; }

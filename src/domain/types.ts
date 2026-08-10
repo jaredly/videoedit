@@ -7,9 +7,35 @@ export type Clip = {
   speed: Speed;
 };
 
+export type AnnotationPosition =
+  | "top-left"
+  | "top-center"
+  | "top-right"
+  | "left-center"
+  | "center"
+  | "right-center"
+  | "bottom-left"
+  | "bottom-center"
+  | "bottom-right";
+
+export type AnnotationSettings = {
+  fontFamily: string;
+  fontSizePx: number;
+  color: string;
+  bold: boolean;
+  position: AnnotationPosition;
+  marginPx: number;
+};
+
+export type AnnotationFontOption = {
+  family: string;
+  supportsBold: boolean;
+};
+
 export type EditState = {
   sourceDurationUs: number;
   clips: Clip[];
+  annotation: AnnotationSettings | null;
   selectedClipId: string | null;
 };
 
@@ -32,6 +58,7 @@ export type LoadedProject = {
   media: MediaDescriptor;
   project: ProjectInfo;
   clips: Clip[];
+  annotation: AnnotationSettings | null;
 };
 
 export type ExportStatus = "idle" | "exporting" | "cancelled" | "failed" | "completed";
