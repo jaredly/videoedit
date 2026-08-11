@@ -13,6 +13,7 @@ const clip = { id: "clip-1", sourceStartUs: 0, sourceEndUs: 10_000_000, speed: 1
 function mockClient(): MockMediaClient {
   let listener = (_event: ExportProgress) => undefined;
   return {
+    notifyExportComplete: vi.fn().mockResolvedValue(undefined),
     openMedia: vi.fn().mockResolvedValue(null as MediaDescriptor | null),
     openProject: vi.fn().mockResolvedValue(null),
     saveProject: vi.fn().mockResolvedValue(null),
