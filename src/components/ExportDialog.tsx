@@ -5,6 +5,7 @@ import { ExportProgress } from "./ExportProgress";
 type Props = {
   status: ExportStatus;
   progress: number;
+  timeRemaining: string;
   error: string | null;
   onCancel: () => void;
   onReveal: () => void;
@@ -21,7 +22,9 @@ export function ExportDialog(props: Props) {
           {props.status === "completed" ? <Check size={22} /> : props.status === "exporting" ? <LoaderCircle className="spin" size={22} /> : <X size={22} />}
         </div>
         <h2 id="export-title">{title}</h2>
-        {props.status === "exporting" && <ExportProgress progress={props.progress} />}
+        {props.status === "exporting" && (
+          <ExportProgress progress={props.progress} timeRemaining={props.timeRemaining} />
+        )}
         {props.error && <p className="dialog-error">{props.error}</p>}
         <div className="dialog-actions">
           {props.status === "exporting" ? (

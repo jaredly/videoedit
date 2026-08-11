@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type { ExportProgress, LoadedProject, MediaDescriptor, ProjectInfo } from "./domain/types";
@@ -350,6 +350,8 @@ describe("App", () => {
   });
 
   it("starts export and presents successful completion", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
     const client = mockClient();
     render(<App client={client} />);
     fireEvent.click(screen.getByRole("button", { name: "Open video" }));
@@ -357,9 +359,19 @@ describe("App", () => {
     await screen.findByText("1920 x 1080 | Audio");
     fireEvent.click(screen.getByRole("button", { name: "Export" }));
     await screen.findByRole("dialog");
+    expect(screen.getByLabelText("Export progress")).toHaveAttribute("value", "0");
+    expect(screen.getByText("Estimating time remaining...")).toBeInTheDocument();
     await waitFor(() => expect(client.startExport).toHaveBeenCalled());
-    client.emitExport({ exportId: "export-1", progress: 1, status: "completed", destination: "/tmp/output.mp4" });
+    act(() => client.emitExport({ exportId: "export-1", progress: 0.1, status: "exporting" }));
+    now = 2_000;
+    act(() => client.emitExport({ exportId: "export-1", progress: 0.3, status: "exporting" }));
+    expect(screen.getByLabelText("Export progress")).toHaveAttribute("value", "0.3");
+    expect(screen.getByText("About 10 seconds remaining")).toBeInTheDocument();
+    act(() => client.emitExport({ exportId: "export-1", progress: 1, status: "exporting" }));
+    expect(screen.getByText("Finishing export...")).toBeInTheDocument();
+    act(() => client.emitExport({ exportId: "export-1", progress: 1, status: "completed", destination: "/tmp/output.mp4" }));
     expect(await screen.findByText("Export complete")).toBeInTheDocument();
+    expect(screen.queryByText(/remaining|Finishing export/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Reveal in Finder/ }));
     expect(client.reveal).toHaveBeenCalledWith("/tmp/output.mp4");
   });

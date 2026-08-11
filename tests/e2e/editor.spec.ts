@@ -298,7 +298,19 @@ test("shows export progress and completion at normal size", async ({ page }) => 
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Export" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByText("Estimating time remaining...")).toBeVisible();
+  await expect(page.getByText(/^About \d+ seconds remaining$/)).toBeVisible();
+  await expect(page.locator(".app-shell")).toHaveScreenshot("export-progress-normal.png", {
+    animations: "disabled",
+  });
+  await page.setViewportSize({ width: 900, height: 620 });
+  await expect(page.getByText(/^About \d+ seconds remaining$/)).toBeVisible();
+  await expect(page.locator(".app-shell")).toHaveScreenshot("export-progress-minimum.png", {
+    animations: "disabled",
+  });
+  await page.setViewportSize({ width: 1180, height: 760 });
   await expect(page.getByText("Export complete")).toBeVisible();
+  await expect(page.getByText(/remaining|Finishing export/)).toHaveCount(0);
   await expect(page.locator(".app-shell")).toHaveScreenshot("export-complete.png", {
     animations: "disabled",
   });

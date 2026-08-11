@@ -161,7 +161,12 @@ export function mediaClientForEnvironment(): MediaClient {
     },
     async startExport() {
       const exportId = "demo-export";
-      for (const [index, progress] of [0.18, 0.52, 0.84, 1].entries()) {
+      for (const { progress, delayMs } of [
+        { progress: 0.18, delayMs: 200 },
+        { progress: 0.52, delayMs: 2_400 },
+        { progress: 0.84, delayMs: 4_400 },
+        { progress: 1, delayMs: 5_200 },
+      ]) {
         window.setTimeout(() => {
           const completed = progress === 1;
           exportListeners.forEach((listener) => listener({
@@ -170,7 +175,7 @@ export function mediaClientForEnvironment(): MediaClient {
             status: completed ? "completed" : "exporting",
             destination: completed ? "/tmp/color-bars-edited.mp4" : undefined,
           }));
-        }, 120 * (index + 1));
+        }, delayMs);
       }
       return { exportId };
     },

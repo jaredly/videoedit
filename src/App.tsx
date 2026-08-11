@@ -284,6 +284,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
       <ExportDialog
         status={exporting.status}
         progress={exporting.progress}
+        timeRemaining={exporting.timeRemaining}
         error={exporting.error}
         onCancel={() => void exporting.cancel()}
         onReveal={() => void exporting.reveal()}
