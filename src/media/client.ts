@@ -11,6 +11,7 @@ import type {
   ProjectInfo,
 } from "../domain/types";
 import { EXPORT_PROGRESS_EVENT, PREVIEW_PROGRESS_EVENT } from "./events";
+import { sendExportCompleteNotification } from "./notifications";
 
 export type PreviewPreparation = {
   exportId: string | null;
@@ -37,6 +38,7 @@ export interface MediaClient {
     destination: string,
   ): Promise<ExportStarted>;
   cancelExport(exportId: string): Promise<void>;
+  notifyExportComplete(destination: string): Promise<void>;
   onExportProgress(listener: (event: ExportProgress) => void): Promise<() => void>;
   onPreviewProgress(listener: (event: ExportProgress) => void): Promise<() => void>;
   reveal(path: string): Promise<void>;
@@ -92,6 +94,10 @@ export const nativeMediaClient: MediaClient = {
   async cancelExport(exportId) {
     requireTauri();
     return invoke("cancel_export", { exportId });
+  },
+  async notifyExportComplete(destination) {
+    requireTauri();
+    await sendExportCompleteNotification(destination);
   },
   async onExportProgress(listener) {
     if (!isTauri()) return () => undefined;
@@ -182,6 +188,7 @@ export function mediaClientForEnvironment(): MediaClient {
     async cancelExport(exportId) {
       exportListeners.forEach((listener) => listener({ exportId, progress: 0, status: "cancelled" }));
     },
+    async notifyExportComplete() {},
     async onExportProgress(listener) {
       exportListeners.add(listener);
       return () => exportListeners.delete(listener);
