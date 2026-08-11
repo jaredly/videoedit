@@ -12,8 +12,6 @@ use objc2_core_text::CTFont;
 pub const MIN_FONT_SIZE_PX: i64 = 8;
 pub const MAX_FONT_SIZE_PX: i64 = 512;
 const MAX_FONT_FAMILY_LENGTH: usize = 160;
-#[cfg(target_os = "macos")]
-const MAX_CUES_PER_ANIMATION: usize = 4;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnnotationCue {
@@ -28,14 +26,11 @@ pub struct AnnotationVideoComposition {
     _parent_layer: objc2::rc::Retained<objc2_quartz_core::CALayer>,
     _video_layer: objc2::rc::Retained<objc2_quartz_core::CALayer>,
     _text_layers: Vec<objc2::rc::Retained<objc2_quartz_core::CATextLayer>>,
-    _string_animations: Vec<objc2::rc::Retained<objc2_quartz_core::CAKeyframeAnimation>>,
     _visibility_animations: Vec<objc2::rc::Retained<objc2_quartz_core::CABasicAnimation>>,
     _tool: objc2::rc::Retained<objc2_av_foundation::AVVideoCompositionCoreAnimationTool>,
     _color: objc2_core_foundation::CFRetained<objc2_core_graphics::CGColor>,
     _shadow: objc2_core_foundation::CFRetained<objc2_core_graphics::CGColor>,
     _visible_value: objc2::rc::Retained<objc2::runtime::AnyObject>,
-    _values: Vec<objc2::rc::Retained<objc2_foundation::NSArray>>,
-    _key_times: Vec<objc2::rc::Retained<objc2_foundation::NSArray<objc2_foundation::NSNumber>>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -283,11 +278,10 @@ pub fn build_video_composition(
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_core_graphics::CGColor;
-    use objc2_foundation::{NSArray, NSNumber, NSString};
+    use objc2_foundation::{NSNumber, NSString};
     use objc2_quartz_core::{
-        CABasicAnimation, CAKeyframeAnimation, CALayer, CAMediaTiming, CATextLayer, CATransaction,
-        kCAAlignmentCenter, kCAAlignmentLeft, kCAAlignmentRight, kCAAnimationDiscrete,
-        kCAFillModeRemoved, kCATruncationEnd,
+        CABasicAnimation, CALayer, CAMediaTiming, CATextLayer, CATransaction, kCAAlignmentCenter,
+        kCAAlignmentLeft, kCAAlignmentRight, kCAFillModeRemoved, kCATruncationEnd,
     };
 
     if duration_us <= 0 {
@@ -373,20 +367,15 @@ pub fn build_video_composition(
         }
         _ => (render_size.height - text_height) / 2.0,
     };
-    let chunk_count = cues.len().div_ceil(MAX_CUES_PER_ANIMATION);
-    let mut text_layers = Vec::with_capacity(chunk_count);
-    let mut string_animations = Vec::with_capacity(chunk_count);
-    let mut visibility_animations = Vec::with_capacity(chunk_count);
-    let mut value_arrays = Vec::with_capacity(chunk_count);
-    let mut key_time_arrays = Vec::with_capacity(chunk_count);
+    let mut text_layers = Vec::with_capacity(cues.len());
+    let mut visibility_animations = Vec::with_capacity(cues.len());
     let visible_value: Retained<AnyObject> = NSNumber::new_f32(1.0).into();
-    for (chunk_index, chunk) in cues.chunks(MAX_CUES_PER_ANIMATION).enumerate() {
-        let start_us = chunk[0].output_time_us;
-        let next_index = (chunk_index + 1) * MAX_CUES_PER_ANIMATION;
+    for (cue_index, cue) in cues.iter().enumerate() {
+        let start_us = cue.output_time_us;
         let end_us = cues
-            .get(next_index)
+            .get(cue_index + 1)
             .map_or(duration_us, |cue| cue.output_time_us);
-        let chunk_duration_us = end_us - start_us;
+        let cue_duration_us = end_us - start_us;
         let text_layer = CATextLayer::layer();
         text_layer.setFrame(CGRect::new(
             CGPoint::new(text_x.max(0.0), text_y.max(0.0)),
@@ -404,41 +393,12 @@ pub fn build_video_composition(
         text_layer.setShadowOffset(CGSize::ZERO);
         text_layer.setShadowRadius((font_size * 0.09).max(1.0));
         text_layer.setOpacity(0.0);
-        let initial_string = NSString::from_str(&chunk[0].label);
-        unsafe { text_layer.setString(Some(&initial_string)) };
+        let label = NSString::from_str(&cue.label);
+        unsafe { text_layer.setString(Some(&label)) };
         text_layer.setNeedsDisplay();
         text_layer.displayIfNeeded();
         parent_layer.addSublayer(&text_layer);
 
-        let mut values: Vec<Retained<AnyObject>> = chunk
-            .iter()
-            .map(|cue| NSString::from_str(&cue.label).into())
-            .collect();
-        let mut key_times: Vec<Retained<NSNumber>> = chunk
-            .iter()
-            .map(|cue| {
-                NSNumber::new_f64((cue.output_time_us - start_us) as f64 / chunk_duration_us as f64)
-            })
-            .collect();
-        values.push(NSString::from_str(&chunk.last().unwrap().label).into());
-        key_times.push(NSNumber::new_f64(1.0));
-        let values = NSArray::<AnyObject>::from_retained_slice(&values);
-        let key_times = NSArray::<NSNumber>::from_retained_slice(&key_times);
-        let animation =
-            CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("string")));
-        unsafe { animation.setValues(Some(&values)) };
-        animation.setKeyTimes(Some(&key_times));
-        animation.setCalculationMode(unsafe { kCAAnimationDiscrete });
-        animation.setBeginTime(
-            unsafe { AVCoreAnimationBeginTimeAtZero } + start_us as f64 / 1_000_000.0,
-        );
-        animation.setDuration(chunk_duration_us as f64 / 1_000_000.0);
-        animation.setFillMode(unsafe { kCAFillModeRemoved });
-        animation.setRemovedOnCompletion(false);
-        text_layer.addAnimation_forKey(
-            &animation,
-            Some(&NSString::from_str("videoedit-annotation-string")),
-        );
         let visibility =
             CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("opacity")));
         unsafe {
@@ -448,7 +408,7 @@ pub fn build_video_composition(
         visibility.setBeginTime(
             unsafe { AVCoreAnimationBeginTimeAtZero } + start_us as f64 / 1_000_000.0,
         );
-        visibility.setDuration(chunk_duration_us as f64 / 1_000_000.0);
+        visibility.setDuration(cue_duration_us as f64 / 1_000_000.0);
         visibility.setFillMode(unsafe { kCAFillModeRemoved });
         visibility.setRemovedOnCompletion(false);
         text_layer.addAnimation_forKey(
@@ -456,10 +416,7 @@ pub fn build_video_composition(
             Some(&NSString::from_str("videoedit-annotation-visibility")),
         );
         text_layers.push(text_layer);
-        string_animations.push(animation);
         visibility_animations.push(visibility);
-        value_arrays.push(values);
-        key_time_arrays.push(key_times);
     }
     CATransaction::commit();
 
@@ -476,14 +433,11 @@ pub fn build_video_composition(
         _parent_layer: parent_layer,
         _video_layer: video_layer,
         _text_layers: text_layers,
-        _string_animations: string_animations,
         _visibility_animations: visibility_animations,
         _tool: tool,
         _color: color,
         _shadow: shadow,
         _visible_value: visible_value,
-        _values: value_arrays,
-        _key_times: key_time_arrays,
     })
 }
 
@@ -603,6 +557,24 @@ mod tests {
     }
 
     #[test]
+    fn schedules_each_retained_second_at_the_clip_speed() {
+        let cues = build_annotation_cues(&[clip("fast", 0, 5_000_000, 4.0)]).unwrap();
+        assert_eq!(
+            cues.iter()
+                .take(5)
+                .map(|cue| (cue.output_time_us, cue.label.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, "4x | 00:00"),
+                (250_000, "4x | 00:01"),
+                (500_000, "4x | 00:02"),
+                (750_000, "4x | 00:03"),
+                (1_000_000, "4x | 00:04"),
+            ]
+        );
+    }
+
+    #[test]
     fn constructs_multi_hour_cues_without_lowering_precision() {
         let cues =
             build_annotation_cues(&[clip("long", 0, 12 * 60 * 60 * 1_000_000 + 500_000, 15.0)])
@@ -700,14 +672,8 @@ mod tests {
             let adapter =
                 build_video_composition(&composition, &settings(), &clips, output_duration_us)
                     .unwrap();
-            assert_eq!(
-                adapter
-                    ._values
-                    .iter()
-                    .map(|values| values.len() - 1)
-                    .sum::<usize>(),
-                12 * 60 * 60 + 1
-            );
+            assert_eq!(adapter._text_layers.len(), 12 * 60 * 60 + 1);
+            assert_eq!(adapter._visibility_animations.len(), 12 * 60 * 60 + 1);
             assert!(
                 started.elapsed() < Duration::from_secs(5),
                 "12-hour annotation layer setup exceeded the five-second practical limit"
