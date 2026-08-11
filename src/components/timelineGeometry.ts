@@ -1,6 +1,6 @@
 export const MIN_TIMELINE_CLIP_WIDTH_PX = 16;
 export const MIN_TIMELINE_ZOOM = 1;
-export const MAX_TIMELINE_ZOOM = 32;
+export const MAX_TIMELINE_ZOOM = 128;
 
 export type TimelineLayoutOptions = {
   viewportWidthPx: number;

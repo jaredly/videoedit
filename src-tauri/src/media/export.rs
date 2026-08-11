@@ -488,7 +488,7 @@ mod tests {
         }
         .unwrap();
         assert_eq!(CGImage::bits_per_component(Some(&image)), 8);
-        assert_eq!(CGImage::bits_per_pixel(Some(&image)), 32);
+        assert_eq!(CGImage::bits_per_pixel(Some(&image)), 128);
         let provider = CGImage::data_provider(Some(&image)).unwrap();
         let data = CGDataProvider::data(Some(&provider)).unwrap();
         FramePixels {
@@ -862,7 +862,7 @@ mod tests {
                 id: "all".into(),
                 source_start_us: 0,
                 source_end_us: 4_000_000,
-                speed: 32.0,
+                speed: 128.0,
             }],
             None,
             &max_speed_destination,

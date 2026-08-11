@@ -479,7 +479,7 @@ mod tests {
             color: "#ffffff".into(),
             bold: true,
             position: AnnotationPosition::BottomRight,
-            margin_px: 32,
+            margin_px: 128,
         }
     }
 

@@ -144,7 +144,7 @@ describe("useEditedPlayback", () => {
       id: "too-fast",
       sourceStartUs: 0,
       sourceEndUs: 4_000_000,
-      speed: 32,
+      speed: 128,
     }];
     const videoRef = { current: video };
     const { result } = renderHook(() => useEditedPlayback(videoRef, clips));

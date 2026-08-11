@@ -6,7 +6,7 @@ use super::{
 };
 
 pub const MIN_SPEED: f64 = 1.0;
-pub const MAX_SPEED: f64 = 32.0;
+pub const MAX_SPEED: f64 = 128.0;
 pub const MAX_AUDIO_SPEED: f64 = 8.0;
 const SPEED_SCALE: f64 = 100.0;
 const SPEED_EPSILON: f64 = 1e-8;
@@ -23,7 +23,7 @@ pub(crate) fn clip_output_duration_us(
 ) -> Result<i64, MediaError> {
     if !is_valid_speed(speed) {
         return Err(MediaError::InvalidInput(
-            "clip speed must be from 1 to 32 in increments of 0.01".into(),
+            "clip speed must be from 1 to 128 in increments of 0.01".into(),
         ));
     }
     if source_duration_us <= 0 {
@@ -149,9 +149,9 @@ mod tests {
             )
             .is_err()
         );
-        for speed in [f64::NAN, f64::INFINITY, 0.99, 32.01, 1.234] {
+        for speed in [f64::NAN, f64::INFINITY, 0.99, 128.01, 1.234] {
             assert!(validate_clips(&[clip("a", 0, 20_000, speed)], 1_000_000).is_err());
         }
-        assert_eq!(clip_output_duration_us(10_000, 32.0).unwrap(), 313);
+        assert_eq!(clip_output_duration_us(10_000, 128.0).unwrap(), 313);
     }
 }

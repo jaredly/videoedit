@@ -132,7 +132,7 @@ describe("timeline geometry", () => {
   it("rejects geometry that cannot produce valid segments", () => {
     expect(MIN_TIMELINE_CLIP_WIDTH_PX).toBe(16);
     expect(MIN_TIMELINE_ZOOM).toBe(1);
-    expect(MAX_TIMELINE_ZOOM).toBe(32);
+    expect(MAX_TIMELINE_ZOOM).toBe(128);
     expect(createLayout([], 100)).toBeNull();
     expect(createLayout([1], 0)).toBeNull();
     expect(createLayout([1], Number.NaN)).toBeNull();
@@ -140,7 +140,7 @@ describe("timeline geometry", () => {
     expect(createLayout([1.5], 100)).toBeNull();
     expect(createLayout([Number.MAX_SAFE_INTEGER, 1], 100)).toBeNull();
     expect(createLayout([1], 100, 0)).toBeNull();
-    expect(createLayout([1], 100, 33)).toBeNull();
+    expect(createLayout([1], 100, 129)).toBeNull();
     expect(createLayout([1], 100, 1.5)).toBeNull();
     expect(createLayout([1], 100, Number.NaN)).toBeNull();
   });

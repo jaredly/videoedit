@@ -15,7 +15,7 @@ const settings: AnnotationSettings = {
   color: "#ffffff",
   bold: true,
   position: "bottom-right",
-  marginPx: 32,
+  marginPx: 128,
 };
 
 describe("annotation settings", () => {

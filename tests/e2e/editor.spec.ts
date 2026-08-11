@@ -120,8 +120,8 @@ test("aligns and scrubs the playhead within a minimum-width clip", async ({ page
     resizedTrackBounds.x + 1,
     resizedTrackBounds.y + resizedTrackBounds.height / 2,
   );
-  await zoom.fill("32");
-  await expect(zoom).toHaveValue("32");
+  await zoom.fill("128");
+  await expect(zoom).toHaveValue("128");
   const highZoomContentWidth = await content.evaluate((element) => (
     parseFloat((element as HTMLElement).style.width)
   ));
@@ -131,7 +131,7 @@ test("aligns and scrubs the playhead within a minimum-width clip", async ({ page
   const expectedNaturalWidth = highZoomContentWidth * splitTimeSeconds / totalDurationSeconds;
   expect(expectedNaturalWidth).toBeGreaterThan(16);
   expect(Math.abs(highZoomFirstClipWidth - expectedNaturalWidth)).toBeLessThan(1);
-  expect(Math.abs(highZoomFirstClipWidth - 16 * 32)).toBeGreaterThan(1);
+  expect(Math.abs(highZoomFirstClipWidth - 16 * 128)).toBeGreaterThan(1);
   const tenthSecondTick = page.locator(".timeline-tick[data-time-us='100000']");
   await expect(tenthSecondTick).toHaveCount(1);
   await expect(tenthSecondTick.locator(".timeline-tick-label")).toHaveText("00:00.1");
@@ -197,7 +197,7 @@ test("edits a demo video at the minimum editor size", async ({ page }) => {
   const speedInput = page.getByRole("spinbutton", { name: "Speed multiplier" });
   await expect(speedInput).toBeFocused();
   await expect(speedInput).toHaveValue("1");
-  await expect(speedInput).toHaveAttribute("max", "32");
+  await expect(speedInput).toHaveAttribute("max", "128");
   await expect(page.getByText("Audio is dropped above 8x.")).toBeVisible();
   await expect(page.locator(".app-shell")).toHaveScreenshot("speed-dialog-minimum.png", {
     animations: "disabled",
@@ -272,7 +272,7 @@ test("accepts 32x clips and applies the audio cutoff", async ({ page }) => {
 
   await page.getByLabel("Clip 1, 1x").click({ button: "right" });
   const speedInput = page.getByRole("spinbutton", { name: "Speed multiplier" });
-  await speedInput.fill("32");
+  await speedInput.fill("128");
   await speedInput.press("Enter");
   await expect(page.getByLabel("Clip 1, 32x")).toBeVisible();
   await expect(video).toHaveJSProperty("muted", true);

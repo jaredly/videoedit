@@ -2,7 +2,7 @@ import type { Speed } from "./types";
 
 export const SPEED_PRESETS = [1, 2, 4] as const;
 export const MIN_SPEED = 1;
-export const MAX_SPEED = 32;
+export const MAX_SPEED = 128;
 export const SPEED_STEP = 0.01;
 export const MAX_AUDIO_SPEED = 8;
 

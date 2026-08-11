@@ -84,8 +84,8 @@ describe("App", () => {
     expect(zoomOut).toBeEnabled();
     expect(screen.getByLabelText("Undo")).toBeDisabled();
 
-    fireEvent.change(range, { target: { value: "32" } });
-    expect(range).toHaveValue("32");
+    fireEvent.change(range, { target: { value: "128" } });
+    expect(range).toHaveValue("128");
     expect(zoomIn).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
@@ -147,12 +147,12 @@ describe("App", () => {
     await waitFor(() => expect(input).toHaveFocus());
     expect(input).toHaveValue(1);
     expect(input).toHaveAttribute("min", "1");
-    expect(input).toHaveAttribute("max", "32");
+    expect(input).toHaveAttribute("max", "128");
     expect(screen.getByText("Audio is dropped above 8x.")).toBeInTheDocument();
 
-    fireEvent.change(input, { target: { value: "32.01" } });
+    fireEvent.change(input, { target: { value: "128.01" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    expect(screen.getByText("Enter a multiplier from 1 to 32 in increments of 0.01.")).toBeInTheDocument();
+    expect(screen.getByText("Enter a multiplier from 1 to 128 in increments of 0.01.")).toBeInTheDocument();
 
     fireEvent.change(input, { target: { value: "1.25" } });
     fireEvent.submit(input.closest("form")!);

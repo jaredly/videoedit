@@ -92,7 +92,7 @@ describe("clip edits", () => {
       color: "#ffffff",
       bold: true,
       position: "bottom-right" as const,
-      marginPx: 32,
+      marginPx: 128,
     };
     const annotated = setAnnotation(initial, annotation);
     expect(annotated.annotation).toEqual(annotation);
