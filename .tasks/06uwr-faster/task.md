@@ -1,0 +1,1 @@
+We're speeding up clips to a max of 32x, with sound disabled past 8x. Can we push it even higher? I know the underlying codec only does 32x, but can we chain multiple speedups, if we want 64x, 96x, 128x?

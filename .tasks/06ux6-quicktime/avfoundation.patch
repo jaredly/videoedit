@@ -1,0 +1,196 @@
+--- src-tauri/src/media/export/avfoundation.rs
++++ src-tauri/src/media/export/avfoundation.rs
+@@
+-use super::{
++use super::super::{
+     annotation,
+     error::MediaError,
+-    model::{AnnotationInput, ClipInput},
++    model::{AnnotationInput, ClipInput, ExportCadence},
+     paths::temporary_destination,
+     validate::{MAX_AUDIO_SPEED, clip_output_duration_us},
+ };
+-
+-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+-pub enum ExportOutcome {
+-    Completed,
+-    Cancelled,
+-}
++use super::{AvFoundationPreset, ExportContainer, ExportOutcome, ExportProfileDefinition};
+@@
+ pub fn export_media<F>(
+     source: &Path,
+     clips: &[ClipInput],
+     annotation_settings: Option<&AnnotationInput>,
++    profile: &ExportProfileDefinition,
++    cadence: ExportCadence,
+     destination: &Path,
+@@
+     use objc2::rc::autoreleasepool;
+     use objc2_av_foundation::{
+-        AVAssetExportPresetHighestQuality, AVAssetExportSession, AVAssetExportSessionStatus,
+-        AVAudioMixInputParameters, AVAudioTimePitchAlgorithmSpectral, AVFileTypeMPEG4,
+-        AVMediaTypeAudio, AVMediaTypeVideo, AVMutableAudioMix, AVMutableAudioMixInputParameters,
+-        AVMutableComposition, AVURLAsset,
++        AVAssetExportPresetAppleProRes422LPCM, AVAssetExportPresetHEVCHighestQuality,
++        AVAssetExportPresetHighestQuality, AVAssetExportSession, AVAssetExportSessionStatus,
++        AVAudioMixInputParameters, AVAudioTimePitchAlgorithmSpectral, AVFileTypeMPEG4,
++        AVFileTypeQuickTimeMovie, AVMediaTypeAudio, AVMediaTypeVideo, AVMetadataItem,
++        AVMetadataIdentifierQuickTimeMetadataFullFrameRatePlaybackIntent, AVMutableAudioMix,
++        AVMutableAudioMixInputParameters, AVMutableComposition, AVMutableMetadataItem,
++        AVMutableVideoComposition, AVURLAsset,
+     };
+@@
+-    use objc2_core_media::{CMTime, CMTimeRange};
+-    use objc2_foundation::{NSArray, NSError, NSString, NSURL};
++    use objc2_core_media::{CMTime, CMTimeRange, kCMPersistentTrackID_Invalid};
++    use objc2_foundation::{NSArray, AnyObject, NSError, NSNumber, NSString, NSURL};
+@@
+         let video_source = unsafe { asset.tracksWithMediaType(video_type) }
+             .firstObject()
+             .ok_or_else(|| MediaError::InvalidInput("the source video track is missing".into()))?;
++        let source_frame_duration = unsafe { video_source.minFrameDuration() };
+@@
+-        let session = unsafe {
++        let preset = unsafe {
++            match profile.preset {
++                AvFoundationPreset::H264 => AVAssetExportPresetHighestQuality,
++                AvFoundationPreset::Hevc => AVAssetExportPresetHEVCHighestQuality,
++                AvFoundationPreset::ProRes422 => AVAssetExportPresetAppleProRes422LPCM,
++            }
++        };
++        let session = unsafe {
+             AVAssetExportSession::exportSessionWithAsset_presetName(
+                 &composition,
+-                AVAssetExportPresetHighestQuality,
++                preset,
+             )
+         }
+         .ok_or_else(|| {
+-            MediaError::Native("the highest-quality export preset is incompatible".into())
++            MediaError::Native(format!(
++                "the {} export preset is incompatible with this composition",
++                profile.label
++            ))
+         })?;
+-        let file_type = unsafe { AVFileTypeMPEG4 }
+-            .ok_or_else(|| MediaError::Native("MPEG-4 export is unavailable".into()))?;
++        let file_type = unsafe {
++            match profile.container {
++                ExportContainer::Mp4 => AVFileTypeMPEG4,
++                ExportContainer::Mov => AVFileTypeQuickTimeMovie,
++            }
++        }
++        .ok_or_else(|| {
++            MediaError::Native(format!("{} export is unavailable", profile.container_label))
++        })?;
+         if !unsafe { session.supportedFileTypes() }.containsObject(file_type) {
+-            return Err(MediaError::Native(
+-                "this composition cannot be exported as MPEG-4".into(),
+-            ));
++            return Err(MediaError::Native(format!(
++                "this composition cannot be exported as {}",
++                profile.container_label
++            )));
+         }
+@@
+         let annotation_video_composition = annotation_settings
+             .map(|settings| {
+                 annotation::build_video_composition(&composition, settings, clips, output_cursor_us)
+             })
+             .transpose()?;
++        let cap_frame_rate = cadence == ExportCadence::Max60
++            && should_cap_frame_rate(source_frame_duration, clips);
++        let plain_video_composition = if cap_frame_rate && annotation_video_composition.is_none() {
++            Some(unsafe {
++                AVMutableVideoComposition::videoCompositionWithPropertiesOfAsset(&composition)
++            })
++        } else {
++            None
++        };
++        let export_video_composition = annotation_video_composition
++            .as_ref()
++            .map(|composition| &composition.video_composition)
++            .or(plain_video_composition.as_ref());
++        if cap_frame_rate {
++            // AVMutableVideoComposition has one frame duration, so one fast segment makes the
++            // 60 fps ceiling apply across the complete mixed-speed export.
++            if let Some(video_composition) = export_video_composition {
++                unsafe {
++                    video_composition
++                        .setSourceTrackIDForFrameTiming(kCMPersistentTrackID_Invalid);
++                    video_composition.setFrameDuration(CMTime::new(1, 60));
++                }
++            }
++        }
++        let playback_intent = if profile.container == ExportContainer::Mov {
++            let identifier = unsafe {
++                AVMetadataIdentifierQuickTimeMetadataFullFrameRatePlaybackIntent
++            }
++            .ok_or_else(|| {
++                MediaError::Native(
++                    "QuickTime full-frame-rate playback intent is unavailable".into(),
++                )
++            })?;
++            let item = unsafe { AVMutableMetadataItem::metadataItem() };
++            let value: objc2::rc::Retained<AnyObject> = NSNumber::new_u8(1).into();
++            unsafe {
++                item.setIdentifier(Some(identifier));
++                item.setDataType(Some(&NSString::from_str(
++                    "com.apple.metadata.datatype.uint8",
++                )));
++                item.setValue(Some(&value));
++            }
++            Some((item, value))
++        } else {
++            None
++        };
+         unsafe {
+@@
+-            if let Some(video_composition) = &annotation_video_composition {
+-                session.setVideoComposition(Some(&video_composition.video_composition));
++            if let Some(video_composition) = export_video_composition {
++                session.setVideoComposition(Some(video_composition));
++            }
++            if let Some((item, _value)) = &playback_intent {
++                let metadata_item: &AVMetadataItem = item;
++                session.setMetadata(Some(&NSArray::from_slice(&[metadata_item])));
+             }
+         }
+@@
+ }
++
++#[cfg(target_os = "macos")]
++fn should_cap_frame_rate(
++    source_frame_duration: objc2_core_media::CMTime,
++    clips: &[ClipInput],
++) -> bool {
++    if !source_frame_duration
++        .flags
++        .contains(objc2_core_media::CMTimeFlags::Valid)
++        || source_frame_duration
++            .flags
++            .intersects(objc2_core_media::CMTimeFlags::ImpliedValueFlagsMask)
++        || source_frame_duration.value <= 0
++        || source_frame_duration.timescale <= 0
++    {
++        return true;
++    }
++    let source_fps =
++        source_frame_duration.timescale as f64 / source_frame_duration.value as f64;
++    clips
++        .iter()
++        .any(|clip| !clip.speed.is_finite() || clip.speed <= 0.0 || source_fps * clip.speed > 60.001)
++}
+@@
+ pub fn export_media<F>(
+     _source: &Path,
+     _clips: &[ClipInput],
+     _annotation_settings: Option<&AnnotationInput>,
++    _profile: &ExportProfileDefinition,
++    _cadence: ExportCadence,
+     _destination: &Path,
+@@
+-            && name.ends_with(".mp4")
++            && (name.ends_with(".mp4") || name.ends_with(".mov"))
+

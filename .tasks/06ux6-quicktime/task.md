@@ -1,0 +1,1 @@
+When I open a generated video in quicktime, it has the little 'slowmo' slider underneath the playback scrubber, with normal playback at the start and end, but slowmo in the middle. Can we turn that off? it messes with the playback speed.
