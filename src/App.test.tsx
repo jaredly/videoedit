@@ -42,6 +42,7 @@ function mockClient(): MediaClient & { emitExport: (event: ExportProgress) => vo
     chooseExportPath: vi.fn().mockResolvedValue("/tmp/field-recording-edited.mp4"),
     startExport: vi.fn().mockResolvedValue({ exportId: "export-1" }),
     cancelExport: vi.fn().mockResolvedValue(undefined),
+    notifyExportComplete: vi.fn().mockResolvedValue(undefined),
     onExportProgress: vi.fn(async (listener) => { exportListener = listener; return () => undefined; }),
     onPreviewProgress: vi.fn(async () => () => undefined),
     reveal: vi.fn().mockResolvedValue(undefined),
@@ -360,6 +361,7 @@ describe("App", () => {
     await waitFor(() => expect(client.startExport).toHaveBeenCalled());
     client.emitExport({ exportId: "export-1", progress: 1, status: "completed", destination: "/tmp/output.mp4" });
     expect(await screen.findByText("Export complete")).toBeInTheDocument();
+    expect(client.notifyExportComplete).toHaveBeenCalledWith("/tmp/output.mp4");
     fireEvent.click(screen.getByRole("button", { name: /Reveal in Finder/ }));
     expect(client.reveal).toHaveBeenCalledWith("/tmp/output.mp4");
   });

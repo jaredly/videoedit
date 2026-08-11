@@ -16,7 +16,12 @@ export function useExport(client: MediaClient) {
       exportId.current = event.exportId;
       setProgress((current) => Math.max(current, event.progress));
       setStatus(event.status);
-      if (event.destination) setDestination(event.destination);
+      if (event.destination) {
+        setDestination(event.destination);
+        if (event.status === "completed") {
+          void client.notifyExportComplete(event.destination).catch(() => undefined);
+        }
+      }
       if (event.error) setError(event.error);
     }).then((unlisten) => {
       dispose = unlisten;
