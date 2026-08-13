@@ -1,14 +1,18 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AnnotationFontOption, ExportProgress, MediaDescriptor } from "../domain/types";
+import type { AnnotationFontOption, ExportProfileCatalog, ExportProgress, MediaDescriptor } from "../domain/types";
 import type { MediaClient } from "../media/client";
 import { useExport } from "./useExport";
 
-type MockMediaClient = MediaClient & {
-  emitExport: (event: ExportProgress) => void;
-};
-
+type MockMediaClient = MediaClient & { emitExport: (event: ExportProgress) => void };
 const clip = { id: "clip-1", sourceStartUs: 0, sourceEndUs: 10_000_000, speed: 1 };
+const catalog: ExportProfileCatalog = {
+  profiles: [
+    { id: "avfoundation.h264-mov", backendId: "avfoundation", label: "H.264 - QuickTime", extension: "mov", containerLabel: "QuickTime MOV", videoLabel: "H.264", audioLabel: "AAC", supportsPlaybackIntent: true, supportedCadences: ["preserve", "max-60"] },
+    { id: "avfoundation.hevc-mp4", backendId: "avfoundation", label: "HEVC - MP4", extension: "mp4", containerLabel: "MP4", videoLabel: "HEVC", audioLabel: "AAC", supportsPlaybackIntent: false, supportedCadences: ["preserve", "max-60"] },
+  ],
+  recommendedSettings: { profileId: "avfoundation.h264-mov", cadence: "max-60" },
+};
 
 function mockClient(): MockMediaClient {
   let listener = (_event: ExportProgress) => undefined;
@@ -19,13 +23,11 @@ function mockClient(): MockMediaClient {
     saveProject: vi.fn().mockResolvedValue(null),
     listAnnotationFonts: vi.fn().mockResolvedValue([] as AnnotationFontOption[]),
     preparePreview: vi.fn().mockResolvedValue({ exportId: null, previewPath: null }),
-    chooseExportPath: vi.fn().mockResolvedValue("/tmp/output.mp4"),
+    listExportProfiles: vi.fn().mockResolvedValue(catalog),
+    chooseExportPath: vi.fn().mockResolvedValue("/tmp/output.mov"),
     startExport: vi.fn().mockResolvedValue({ exportId: "export-1" }),
     cancelExport: vi.fn().mockResolvedValue(undefined),
-    onExportProgress: vi.fn(async (nextListener) => {
-      listener = nextListener;
-      return () => undefined;
-    }),
+    onExportProgress: vi.fn(async (next) => { listener = next; return () => undefined; }),
     onPreviewProgress: vi.fn(async () => () => undefined),
     reveal: vi.fn().mockResolvedValue(undefined),
     previewUrl: (path) => path,
@@ -36,142 +38,65 @@ function mockClient(): MockMediaClient {
 afterEach(() => vi.restoreAllMocks());
 
 describe("useExport", () => {
-  it("warms up a matching estimate and handles finishing and completion", async () => {
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
+  it("loads the recommendation before choosing a destination and submits a stable snapshot", async () => {
     const client = mockClient();
+    const clips = [{ ...clip }];
     const { result } = renderHook(() => useExport(client));
-    await waitFor(() => expect(client.onExportProgress).toHaveBeenCalledOnce());
+    await act(async () => { result.current.open("media-1", clips, null); });
+    await waitFor(() => expect(result.current.phase).toBe("configure"));
+    expect(result.current.settings).toEqual(catalog.recommendedSettings);
+    expect(client.chooseExportPath).not.toHaveBeenCalled();
 
-    await act(async () => { await result.current.start("media-1", [clip], null); });
-    expect(result.current).toMatchObject({
-      status: "exporting",
-      progress: 0,
-      timeRemaining: "Estimating time remaining...",
-    });
-
-    act(() => client.emitExport({ exportId: "export-1", progress: 0.1, status: "exporting" }));
-    now = 1_999;
-    act(() => client.emitExport({ exportId: "export-1", progress: 0.2, status: "exporting" }));
-    expect(result.current.progress).toBe(0.2);
-    expect(result.current.timeRemaining).toBe("Estimating time remaining...");
-
-    now = 2_000;
-    act(() => client.emitExport({ exportId: "export-1", progress: 0.3, status: "exporting" }));
-    expect(result.current.progress).toBe(0.3);
-    expect(result.current.timeRemaining).toBe("About 10 seconds remaining");
-
-    act(() => client.emitExport({ exportId: "another-export", progress: 0.9, status: "exporting" }));
-    expect(result.current.progress).toBe(0.3);
-    expect(result.current.timeRemaining).toBe("About 10 seconds remaining");
-
-    act(() => client.emitExport({ exportId: "export-1", progress: 1, status: "exporting" }));
-    expect(result.current.timeRemaining).toBe("Finishing export...");
-
-    act(() => client.emitExport({
-      exportId: "export-1",
-      progress: 1,
-      status: "completed",
-      destination: "/tmp/output.mp4",
-    }));
-    expect(result.current).toMatchObject({
-      status: "completed",
-      progress: 1,
-      timeRemaining: "Estimating time remaining...",
-      destination: "/tmp/output.mp4",
-    });
+    clips[0].speed = 4;
+    await act(async () => { await result.current.submit(); });
+    expect(client.chooseExportPath).toHaveBeenCalledWith("media-1", catalog.recommendedSettings);
+    expect(client.startExport).toHaveBeenCalledWith(
+      "media-1", [{ ...clip, speed: 1 }], null, "/tmp/output.mov", catalog.recommendedSettings,
+    );
+    expect(result.current.phase).toBe("exporting");
   });
 
-  it("resets estimate history and identity for a second export", async () => {
+  it("returns to configuration after save cancellation and retains choices for another export", async () => {
+    const client = mockClient();
+    vi.mocked(client.chooseExportPath).mockResolvedValueOnce(null).mockResolvedValueOnce("/tmp/output.mp4");
+    const { result } = renderHook(() => useExport(client));
+    act(() => result.current.open("media-1", [clip], null));
+    await waitFor(() => expect(result.current.phase).toBe("configure"));
+    act(() => { result.current.selectProfile("avfoundation.hevc-mp4"); result.current.selectCadence("preserve"); });
+    await act(async () => { await result.current.submit(); });
+    expect(result.current.phase).toBe("configure");
+    await act(async () => { await result.current.submit(); });
+    act(() => client.emitExport({ exportId: "export-1", progress: 1, status: "completed", destination: "/tmp/output.mp4" }));
+    expect(result.current.phase).toBe("completed");
+    act(() => result.current.exportAnother());
+    expect(result.current).toMatchObject({ phase: "configure", settings: { profileId: "avfoundation.hevc-mp4", cadence: "preserve" } });
+  });
+
+  it("filters stale events and computes progress estimates", async () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const client = mockClient();
-    vi.mocked(client.startExport)
-      .mockResolvedValueOnce({ exportId: "export-1" })
-      .mockResolvedValueOnce({ exportId: "export-2" });
     const { result } = renderHook(() => useExport(client));
-    await waitFor(() => expect(client.onExportProgress).toHaveBeenCalledOnce());
-
-    await act(async () => { await result.current.start("media-1", [clip], null); });
-    act(() => client.emitExport({ exportId: "export-1", progress: 0.1, status: "exporting" }));
-    now = 2_000;
-    act(() => client.emitExport({ exportId: "export-1", progress: 0.3, status: "exporting" }));
-    expect(result.current.timeRemaining).toBe("About 10 seconds remaining");
-    act(() => client.emitExport({ exportId: "export-1", progress: 1, status: "completed" }));
-    act(() => result.current.dismiss());
-
-    now = 10_000;
-    await act(async () => { await result.current.start("media-1", [clip], null); });
-    expect(result.current).toMatchObject({
-      status: "exporting",
-      progress: 0,
-      timeRemaining: "Estimating time remaining...",
-    });
-    act(() => client.emitExport({ exportId: "export-1", progress: 0.9, status: "exporting" }));
+    act(() => result.current.open("media-1", [clip], null));
+    await waitFor(() => expect(result.current.phase).toBe("configure"));
+    await act(async () => { await result.current.submit(); });
+    act(() => client.emitExport({ exportId: "stale", progress: 0.9, status: "exporting" }));
     expect(result.current.progress).toBe(0);
-    act(() => client.emitExport({ exportId: "export-2", progress: 0.2, status: "exporting" }));
-    expect(result.current.progress).toBe(0.2);
-    expect(result.current.timeRemaining).toBe("Estimating time remaining...");
-  });
-
-  it("keeps cancellation of the path idle and clears a start failure", async () => {
-    const client = mockClient();
-    vi.mocked(client.chooseExportPath).mockResolvedValueOnce(null);
-    const { result } = renderHook(() => useExport(client));
-    await waitFor(() => expect(client.onExportProgress).toHaveBeenCalledOnce());
-
-    await act(async () => { await result.current.start("media-1", [clip], null); });
-    expect(result.current.status).toBe("idle");
-    expect(client.startExport).not.toHaveBeenCalled();
-
-    vi.mocked(client.chooseExportPath).mockResolvedValueOnce("/tmp/output.mp4");
-    vi.mocked(client.startExport).mockRejectedValueOnce(new Error("could not start"));
-    await act(async () => { await result.current.start("media-1", [clip], null); });
-    expect(result.current).toMatchObject({
-      status: "failed",
-      progress: 0,
-      timeRemaining: "Estimating time remaining...",
-      error: "could not start",
-    });
-  });
-
-  it.each([
-    { status: "cancelled" as const, error: undefined },
-    { status: "failed" as const, error: "encoding failed" },
-  ])("clears an estimate after a $status terminal event", async ({ status, error }) => {
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    const client = mockClient();
-    const { result } = renderHook(() => useExport(client));
-    await waitFor(() => expect(client.onExportProgress).toHaveBeenCalledOnce());
-    await act(async () => { await result.current.start("media-1", [clip], null); });
     act(() => client.emitExport({ exportId: "export-1", progress: 0.1, status: "exporting" }));
     now = 2_000;
     act(() => client.emitExport({ exportId: "export-1", progress: 0.3, status: "exporting" }));
     expect(result.current.timeRemaining).toBe("About 10 seconds remaining");
-
-    if (status === "cancelled") {
-      await act(async () => { await result.current.cancel(); });
-      expect(client.cancelExport).toHaveBeenCalledWith("export-1");
-    }
-    act(() => client.emitExport({ exportId: "export-1", progress: 0, status, error }));
-    expect(result.current).toMatchObject({
-      status,
-      progress: 0.3,
-      timeRemaining: "Estimating time remaining...",
-      error: error ?? null,
-    });
   });
 
-  it("disposes its export listener on unmount", async () => {
+  it("shows malformed catalog errors with retry and ignores late loads after dismissal", async () => {
     const client = mockClient();
-    const dispose = vi.fn();
-    vi.mocked(client.onExportProgress).mockResolvedValueOnce(dispose);
-    const { unmount } = renderHook(() => useExport(client));
-    await waitFor(() => expect(client.onExportProgress).toHaveBeenCalledOnce());
-
-    unmount();
-
-    expect(dispose).toHaveBeenCalledOnce();
+    vi.mocked(client.listExportProfiles).mockResolvedValueOnce({ profiles: [], recommendedSettings: catalog.recommendedSettings });
+    const { result } = renderHook(() => useExport(client));
+    act(() => result.current.open("media-1", [clip], null));
+    await waitFor(() => expect(result.current.error).toBe("No export formats are available."));
+    act(() => result.current.retryProfiles());
+    await waitFor(() => expect(result.current.profiles).toHaveLength(2));
+    act(() => result.current.dismiss());
+    expect(result.current.phase).toBe("closed");
   });
 });

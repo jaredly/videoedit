@@ -2,10 +2,10 @@
 
 VideoEdit is a focused, non-destructive video editor for macOS. It opens one
 MP4 or MOV, supports scrubbing, split/delete edits, per-clip 1x/2x/4x speed
-presets, custom acceleration from 1x through 32x in 0.01 increments, undo/redo,
+presets, custom acceleration from 1x through 128x in 0.01 increments, undo/redo,
 retimed audio through 8x with faster clips silent,
 edited-sequence preview, optional automatic annotations, versioned project
-save/load, and H.264/AAC MP4 export.
+save/load, and configurable H.264, HEVC, or ProRes export.
 
 The app uses Tauri 2 and React for the desktop UI. Its Rust backend calls the
 installed macOS AVFoundation framework through `objc2`; it does not ship,
@@ -13,7 +13,7 @@ download, invoke, or require FFmpeg or another media runtime.
 
 ## Requirements
 
-- macOS 13 or newer
+- macOS 15 or newer
 - Xcode Command Line Tools
 - Rust 1.85 or newer
 - Node.js 24 and pnpm 11
@@ -60,8 +60,11 @@ pnpm tauri build --target universal-apple-darwin
 - Input: one unprotected, local `.mp4` or `.mov` file that AVFoundation reports
   as playable and exportable
 - Tracks: the first video track and first audio track when present
-- Output: H.264 video and AAC audio in `.mp4`, using AVFoundation's
-  highest-quality export preset
+- Output: H.264 or HEVC with AAC in `.mp4`/`.mov`, or ProRes 422 with linear
+  PCM in `.mov`. Export can preserve retimed cadence or cap it at 60 fps.
+- Default: H.264 QuickTime MOV with `Max 60 fps`. MOV outputs carry Apple's
+  full-frame-rate playback intent; MP4 preserve mode remains available for
+  comparison.
 - Preview: direct WebKit playback, with a cached AVFoundation-generated proxy
   when the webview cannot decode an otherwise supported source
 

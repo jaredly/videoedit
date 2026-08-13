@@ -21,13 +21,14 @@ type Props = {
   canAnnotate: boolean;
   hasAnnotation: boolean;
   canExport: boolean;
+  locked: boolean;
   onOpenVideo: () => void;
   onOpenProject: () => void;
   onSave: () => void;
   onAnnotation: (trigger: HTMLButtonElement) => void;
   onUndo: () => void;
   onRedo: () => void;
-  onExport: () => void;
+  onExport: (trigger: HTMLButtonElement) => void;
 };
 
 export function EditorToolbar(props: Props) {
@@ -43,7 +44,7 @@ export function EditorToolbar(props: Props) {
       <button
         className="toolbar-button with-label"
         onClick={props.onOpenVideo}
-        disabled={busy}
+        disabled={busy || props.locked}
         title="Open video"
       >
         <FileVideo size={17} /> <span>{props.loading ? "Opening" : "Open"}</span>
@@ -51,7 +52,7 @@ export function EditorToolbar(props: Props) {
       <button
         className="toolbar-button"
         onClick={props.onOpenProject}
-        disabled={busy}
+        disabled={busy || props.locked}
         title="Open project"
         aria-label="Open project"
       >
@@ -60,23 +61,23 @@ export function EditorToolbar(props: Props) {
       <button
         className="toolbar-button"
         onClick={props.onSave}
-        disabled={!props.canSave || busy}
+        disabled={!props.canSave || busy || props.locked}
         title={props.saving ? "Saving project" : "Save project"}
         aria-label="Save project"
       >
         {props.saving ? <LoaderCircle className="spin" size={17} /> : <Save size={17} />}
       </button>
       <div className="toolbar-divider" />
-      <button className="toolbar-button" onClick={props.onUndo} disabled={!props.canUndo} title="Undo" aria-label="Undo">
+      <button className="toolbar-button" onClick={props.onUndo} disabled={!props.canUndo || props.locked} title="Undo" aria-label="Undo">
         <Undo2 size={17} />
       </button>
-      <button className="toolbar-button" onClick={props.onRedo} disabled={!props.canRedo} title="Redo" aria-label="Redo">
+      <button className="toolbar-button" onClick={props.onRedo} disabled={!props.canRedo || props.locked} title="Redo" aria-label="Redo">
         <Redo2 size={17} />
       </button>
       <button
         className={`toolbar-button${props.hasAnnotation ? " active" : ""}`}
         onClick={(event) => props.onAnnotation(event.currentTarget)}
-        disabled={!props.canAnnotate}
+        disabled={!props.canAnnotate || props.locked}
         title={props.hasAnnotation ? "Edit annotation" : "Add annotation"}
         aria-label={props.hasAnnotation ? "Edit annotation" : "Add annotation"}
         aria-pressed={props.hasAnnotation}
@@ -84,7 +85,7 @@ export function EditorToolbar(props: Props) {
         <Captions size={17} />
       </button>
       <div className="file-title" title={title}>{title}</div>
-      <button className="primary-button" onClick={props.onExport} disabled={!props.canExport}>
+      <button className="primary-button" onClick={(event) => props.onExport(event.currentTarget)} disabled={!props.canExport || props.locked}>
         <Download size={17} /> <span>Export</span>
       </button>
     </header>

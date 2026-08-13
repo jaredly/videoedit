@@ -6,6 +6,42 @@ use super::asset::AssetMetadata;
 
 pub const MIN_CLIP_DURATION_US: i64 = 10_000;
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExportCadence {
+    Preserve,
+    #[serde(rename = "max-60")]
+    Max60,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportSettings {
+    pub profile_id: String,
+    pub cadence: ExportCadence,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProfile {
+    pub id: String,
+    pub backend_id: String,
+    pub label: String,
+    pub extension: String,
+    pub container_label: String,
+    pub video_label: String,
+    pub audio_label: String,
+    pub supports_playback_intent: bool,
+    pub supported_cadences: Vec<ExportCadence>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProfileCatalog {
+    pub profiles: Vec<ExportProfile>,
+    pub recommended_settings: ExportSettings,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipInput {

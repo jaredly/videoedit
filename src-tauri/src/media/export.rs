@@ -14,7 +14,10 @@ use std::{
 use super::{
     annotation,
     error::MediaError,
-    model::{AnnotationInput, ClipInput},
+    model::{
+        AnnotationInput, ClipInput, ExportCadence, ExportProfile, ExportProfileCatalog,
+        ExportSettings,
+    },
     paths::temporary_destination,
     validate::{MAX_AUDIO_SPEED, clip_output_duration_us},
 };
@@ -25,12 +28,129 @@ pub enum ExportOutcome {
     Cancelled,
 }
 
+const PROFILE_H264_MP4: &str = "avfoundation.h264-mp4";
+const PROFILE_H264_MOV: &str = "avfoundation.h264-mov";
+const PROFILE_HEVC_MP4: &str = "avfoundation.hevc-mp4";
+const PROFILE_HEVC_MOV: &str = "avfoundation.hevc-mov";
+const PROFILE_PRORES422_MOV: &str = "avfoundation.prores422-mov";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AvFoundationProfile {
+    H264Mp4,
+    H264Mov,
+    HevcMp4,
+    HevcMov,
+    ProRes422Mov,
+}
+
+impl AvFoundationProfile {
+    const PUBLIC: [Self; 5] = [
+        Self::H264Mp4,
+        Self::H264Mov,
+        Self::HevcMp4,
+        Self::HevcMov,
+        Self::ProRes422Mov,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::H264Mp4 => PROFILE_H264_MP4,
+            Self::H264Mov => PROFILE_H264_MOV,
+            Self::HevcMp4 => PROFILE_HEVC_MP4,
+            Self::HevcMov => PROFILE_HEVC_MOV,
+            Self::ProRes422Mov => PROFILE_PRORES422_MOV,
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::H264Mp4 | Self::HevcMp4 => "mp4",
+            Self::H264Mov | Self::HevcMov | Self::ProRes422Mov => "mov",
+        }
+    }
+
+    fn is_mov(self) -> bool {
+        self.extension() == "mov"
+    }
+
+    fn capability(self) -> ExportProfile {
+        let (label, container, video, audio) = match self {
+            Self::H264Mp4 => ("H.264 - MP4", "MP4", "H.264", "AAC"),
+            Self::H264Mov => ("H.264 - QuickTime", "QuickTime MOV", "H.264", "AAC"),
+            Self::HevcMp4 => ("HEVC - MP4", "MP4", "HEVC", "AAC"),
+            Self::HevcMov => ("HEVC - QuickTime", "QuickTime MOV", "HEVC", "AAC"),
+            Self::ProRes422Mov => (
+                "Apple ProRes 422 - QuickTime",
+                "QuickTime MOV",
+                "Apple ProRes 422",
+                "Linear PCM",
+            ),
+        };
+        ExportProfile {
+            id: self.id().into(),
+            backend_id: "avfoundation".into(),
+            label: label.into(),
+            extension: self.extension().into(),
+            container_label: container.into(),
+            video_label: video.into(),
+            audio_label: audio.into(),
+            supports_playback_intent: self.is_mov(),
+            supported_cadences: vec![ExportCadence::Preserve, ExportCadence::Max60],
+        }
+    }
+}
+
+fn resolve_profile(settings: &ExportSettings) -> Result<AvFoundationProfile, MediaError> {
+    let profile = AvFoundationProfile::PUBLIC
+        .into_iter()
+        .find(|profile| profile.id() == settings.profile_id)
+        .ok_or_else(|| {
+            MediaError::InvalidInput(format!(
+                "unknown or unavailable export profile '{}'",
+                settings.profile_id
+            ))
+        })?;
+    let actual_extension = settings.profile_id.rsplit_once('-').map(|(_, value)| value);
+    if actual_extension != Some(profile.extension()) {
+        return Err(MediaError::InvalidInput(
+            "invalid export profile definition".into(),
+        ));
+    }
+    Ok(profile)
+}
+
+pub fn export_profile_catalog() -> ExportProfileCatalog {
+    ExportProfileCatalog {
+        profiles: AvFoundationProfile::PUBLIC
+            .into_iter()
+            .map(AvFoundationProfile::capability)
+            .collect(),
+        recommended_settings: ExportSettings {
+            profile_id: PROFILE_H264_MOV.into(),
+            cadence: ExportCadence::Max60,
+        },
+    }
+}
+
+pub fn profile_extension(settings: &ExportSettings) -> Result<&'static str, MediaError> {
+    Ok(resolve_profile(settings)?.extension())
+}
+
+pub fn preview_settings() -> ExportSettings {
+    ExportSettings {
+        profile_id: PROFILE_H264_MP4.into(),
+        cadence: ExportCadence::Max60,
+    }
+}
+
 #[cfg(target_os = "macos")]
-pub fn export_media<F>(
+#[allow(clippy::too_many_arguments)]
+pub fn export_media_with_settings<F>(
     source: &Path,
     clips: &[ClipInput],
     annotation_settings: Option<&AnnotationInput>,
     destination: &Path,
+    settings: &ExportSettings,
     export_id: &str,
     cancel: Arc<AtomicBool>,
     mut on_progress: F,
@@ -41,15 +161,18 @@ where
     use block2::RcBlock;
     use objc2::rc::autoreleasepool;
     use objc2_av_foundation::{
+        AVAssetExportPresetAppleProRes422LPCM, AVAssetExportPresetHEVCHighestQuality,
         AVAssetExportPresetHighestQuality, AVAssetExportSession, AVAssetExportSessionStatus,
         AVAudioMixInputParameters, AVAudioTimePitchAlgorithmSpectral, AVFileTypeMPEG4,
-        AVMediaTypeAudio, AVMediaTypeVideo, AVMutableAudioMix, AVMutableAudioMixInputParameters,
-        AVMutableComposition, AVURLAsset,
+        AVFileTypeQuickTimeMovie, AVMediaTypeAudio, AVMediaTypeVideo,
+        AVMetadataIdentifierQuickTimeMetadataFullFrameRatePlaybackIntent, AVMetadataItem,
+        AVMutableAudioMix, AVMutableAudioMixInputParameters, AVMutableComposition,
+        AVMutableMetadataItem, AVMutableVideoComposition, AVURLAsset,
     };
     use objc2_core_foundation::{CGPoint, CGRect};
     use objc2_core_graphics::CGRectApplyAffineTransform;
-    use objc2_core_media::{CMTime, CMTimeRange};
-    use objc2_foundation::{NSArray, NSError, NSString, NSURL};
+    use objc2_core_media::{CMTime, CMTimeGetSeconds, CMTimeRange, kCMMetadataBaseDataType_UInt8};
+    use objc2_foundation::{NSArray, NSError, NSNumber, NSString, NSURL};
 
     fn describe_error(error: &NSError) -> String {
         let reason = error
@@ -64,6 +187,14 @@ where
         )
     }
 
+    let profile = resolve_profile(settings)?;
+    let destination_extension = destination.extension().and_then(|value| value.to_str());
+    if !destination_extension.is_some_and(|value| value.eq_ignore_ascii_case(profile.extension())) {
+        return Err(MediaError::InvalidInput(format!(
+            "the selected profile requires a .{} destination",
+            profile.extension()
+        )));
+    }
     let temp = temporary_destination(destination, export_id)?;
     let _ = fs::remove_file(&temp);
     let source_string = source
@@ -264,20 +395,40 @@ where
             }
         }
 
-        let session = unsafe {
-            AVAssetExportSession::exportSessionWithAsset_presetName(
-                &composition,
-                AVAssetExportPresetHighestQuality,
-            )
+        let preset = unsafe {
+            match profile {
+                AvFoundationProfile::H264Mp4 | AvFoundationProfile::H264Mov => {
+                    AVAssetExportPresetHighestQuality
+                }
+                AvFoundationProfile::HevcMp4 | AvFoundationProfile::HevcMov => {
+                    AVAssetExportPresetHEVCHighestQuality
+                }
+                AvFoundationProfile::ProRes422Mov => AVAssetExportPresetAppleProRes422LPCM,
+            }
+        };
+        let compatible_presets =
+            unsafe { AVAssetExportSession::exportPresetsCompatibleWithAsset(&composition) };
+        if !compatible_presets.containsObject(preset) {
+            return Err(MediaError::InvalidInput(format!(
+                "profile '{}' is incompatible with this composition",
+                profile.id()
+            )));
         }
-        .ok_or_else(|| {
-            MediaError::Native("the highest-quality export preset is incompatible".into())
-        })?;
-        let file_type = unsafe { AVFileTypeMPEG4 }
-            .ok_or_else(|| MediaError::Native("MPEG-4 export is unavailable".into()))?;
+        let session = unsafe {
+            AVAssetExportSession::exportSessionWithAsset_presetName(&composition, preset)
+        }
+        .ok_or_else(|| MediaError::Native("the selected export preset is unavailable".into()))?;
+        let file_type = unsafe {
+            if profile.is_mov() {
+                AVFileTypeQuickTimeMovie
+            } else {
+                AVFileTypeMPEG4
+            }
+        }
+        .ok_or_else(|| MediaError::Native("the selected export container is unavailable".into()))?;
         if !unsafe { session.supportedFileTypes() }.containsObject(file_type) {
             return Err(MediaError::Native(
-                "this composition cannot be exported as MPEG-4".into(),
+                "this composition cannot be exported with the selected profile".into(),
             ));
         }
         let output_url = NSURL::fileURLWithPath(&NSString::from_str(&temp_string));
@@ -286,6 +437,58 @@ where
                 annotation::build_video_composition(&composition, settings, clips, output_cursor_us)
             })
             .transpose()?;
+        let source_frame_seconds = unsafe { CMTimeGetSeconds(video_source.minFrameDuration()) };
+        let fastest_speed = clips.iter().map(|clip| clip.speed).fold(1.0_f64, f64::max);
+        let needs_cap = settings.cadence == ExportCadence::Max60
+            && (!source_frame_seconds.is_finite()
+                || source_frame_seconds <= 0.0
+                || source_frame_seconds / fastest_speed < 1.0 / 60.0);
+        // Mixed-speed timelines use one export-wide frame duration when any segment
+        // exceeds the ceiling because AVVideoComposition has one frame timing policy.
+        let plain_capped_composition = if needs_cap && annotation_video_composition.is_none() {
+            let composition = unsafe {
+                AVMutableVideoComposition::videoCompositionWithPropertiesOfAsset(&composition)
+            };
+            unsafe {
+                composition.setFrameDuration(CMTime::new(1, 60));
+                composition.setSourceTrackIDForFrameTiming(0);
+            }
+            Some(composition)
+        } else {
+            None
+        };
+        if needs_cap {
+            if let Some(annotation) = &annotation_video_composition {
+                unsafe {
+                    annotation
+                        .video_composition
+                        .setFrameDuration(CMTime::new(1, 60));
+                    annotation
+                        .video_composition
+                        .setSourceTrackIDForFrameTiming(0);
+                }
+            }
+        }
+        let playback_metadata = if profile.is_mov() {
+            let item = unsafe { AVMutableMetadataItem::metadataItem() };
+            let identifier =
+                unsafe { AVMetadataIdentifierQuickTimeMetadataFullFrameRatePlaybackIntent }
+                    .ok_or_else(|| {
+                        MediaError::Native("full-frame-rate playback intent is unavailable".into())
+                    })?;
+            let data_type = unsafe { kCMMetadataBaseDataType_UInt8 };
+            let data_type = NSString::from_str(&data_type.to_string());
+            let value = NSNumber::numberWithUnsignedChar(1);
+            unsafe {
+                item.setIdentifier(Some(identifier));
+                item.setDataType(Some(&data_type));
+                item.setValue(Some(&value));
+            }
+            let item_ref: &AVMetadataItem = &item;
+            Some(NSArray::from_slice(&[item_ref]))
+        } else {
+            None
+        };
         unsafe {
             session.setOutputURL(Some(&output_url));
             session.setOutputFileType(Some(file_type));
@@ -298,6 +501,11 @@ where
             }
             if let Some(video_composition) = &annotation_video_composition {
                 session.setVideoComposition(Some(&video_composition.video_composition));
+            } else if let Some(video_composition) = &plain_capped_composition {
+                session.setVideoComposition(Some(video_composition));
+            }
+            if let Some(metadata) = &playback_metadata {
+                session.setMetadata(Some(metadata));
             }
         }
 
@@ -363,11 +571,13 @@ where
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn export_media<F>(
+#[allow(clippy::too_many_arguments)]
+pub fn export_media_with_settings<F>(
     _source: &Path,
     _clips: &[ClipInput],
     _annotation_settings: Option<&AnnotationInput>,
     _destination: &Path,
+    _settings: &ExportSettings,
     _export_id: &str,
     _cancel: Arc<AtomicBool>,
     _on_progress: F,
@@ -376,6 +586,35 @@ where
     F: FnMut(f32),
 {
     Err(MediaError::UnsupportedPlatform)
+}
+
+#[cfg(test)]
+pub fn export_media<F>(
+    source: &Path,
+    clips: &[ClipInput],
+    annotation_settings: Option<&AnnotationInput>,
+    destination: &Path,
+    export_id: &str,
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<ExportOutcome, MediaError>
+where
+    F: FnMut(f32),
+{
+    let settings = ExportSettings {
+        profile_id: PROFILE_H264_MP4.into(),
+        cadence: ExportCadence::Preserve,
+    };
+    export_media_with_settings(
+        source,
+        clips,
+        annotation_settings,
+        destination,
+        &settings,
+        export_id,
+        cancel,
+        on_progress,
+    )
 }
 
 pub fn remove_abandoned_export_files(directory: &Path) -> Result<usize, MediaError> {
@@ -393,7 +632,7 @@ pub fn remove_abandoned_export_files(directory: &Path) -> Result<usize, MediaErr
             .unwrap_or_default();
         if name.starts_with('.')
             && name.contains(".videoedit-")
-            && name.ends_with(".mp4")
+            && (name.ends_with(".mp4") || name.ends_with(".mov"))
             && fs::remove_file(&path).is_ok()
         {
             removed += 1;
@@ -462,6 +701,40 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn video_rate_and_playback_intent(path: &Path) -> (f32, Option<u8>) {
+        use objc2::rc::autoreleasepool;
+        use objc2_av_foundation::{
+            AVMediaTypeVideo, AVMetadataIdentifierQuickTimeMetadataFullFrameRatePlaybackIntent,
+            AVURLAsset,
+        };
+        use objc2_foundation::{NSNumber, NSString, NSURL};
+
+        autoreleasepool(|_| {
+            let path = NSString::from_str(path.to_str().unwrap());
+            let url = NSURL::fileURLWithPath(&path);
+            let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+            let video_type = unsafe { AVMediaTypeVideo }.unwrap();
+            let rate = unsafe { asset.tracksWithMediaType(video_type) }
+                .firstObject()
+                .map_or(0.0, |track| unsafe { track.nominalFrameRate() });
+            let expected =
+                unsafe { AVMetadataIdentifierQuickTimeMetadataFullFrameRatePlaybackIntent }
+                    .unwrap();
+            let intent = unsafe { asset.metadata() }.iter().find_map(|item| {
+                let identifier = unsafe { item.identifier() }?;
+                if !identifier.isEqualToString(expected) {
+                    return None;
+                }
+                let value = unsafe { item.value() }?;
+                value
+                    .downcast_ref::<NSNumber>()
+                    .map(NSNumber::unsignedCharValue)
+            });
+            (rate, intent)
+        })
+    }
+
+    #[cfg(target_os = "macos")]
     struct FramePixels {
         width: usize,
         height: usize,
@@ -488,7 +761,7 @@ mod tests {
         }
         .unwrap();
         assert_eq!(CGImage::bits_per_component(Some(&image)), 8);
-        assert_eq!(CGImage::bits_per_pixel(Some(&image)), 128);
+        assert_eq!(CGImage::bits_per_pixel(Some(&image)), 32);
         let provider = CGImage::data_provider(Some(&image)).unwrap();
         let data = CGDataProvider::data(Some(&provider)).unwrap();
         FramePixels {
@@ -575,9 +848,169 @@ mod tests {
             b"partial",
         )
         .unwrap();
+        fs::write(
+            directory.path().join(".movie.videoedit-job.mov"),
+            b"partial",
+        )
+        .unwrap();
         fs::write(directory.path().join("movie.mp4"), b"complete").unwrap();
-        assert_eq!(remove_abandoned_export_files(directory.path()).unwrap(), 1);
+        assert_eq!(remove_abandoned_export_files(directory.path()).unwrap(), 2);
         assert!(directory.path().join("movie.mp4").exists());
+    }
+
+    #[test]
+    fn catalog_has_unique_backend_owned_profiles_and_a_valid_recommendation() {
+        let catalog = export_profile_catalog();
+        assert_eq!(catalog.profiles.len(), 5);
+        let ids: std::collections::HashSet<_> =
+            catalog.profiles.iter().map(|profile| &profile.id).collect();
+        assert_eq!(ids.len(), catalog.profiles.len());
+        assert!(catalog.profiles.iter().all(|profile| {
+            profile.id.starts_with("avfoundation.")
+                && matches!(profile.extension.as_str(), "mp4" | "mov")
+                && profile.supported_cadences == [ExportCadence::Preserve, ExportCadence::Max60]
+        }));
+        let recommended = catalog
+            .profiles
+            .iter()
+            .find(|profile| profile.id == catalog.recommended_settings.profile_id)
+            .unwrap();
+        assert_eq!(recommended.id, PROFILE_H264_MOV);
+        assert_eq!(catalog.recommended_settings.cadence, ExportCadence::Max60);
+        assert!(recommended.supports_playback_intent);
+        assert!(
+            !catalog
+                .profiles
+                .iter()
+                .any(|profile| profile.id == "preview")
+        );
+    }
+
+    #[test]
+    fn export_settings_have_stable_closed_wire_values() {
+        let settings = ExportSettings {
+            profile_id: PROFILE_H264_MOV.into(),
+            cadence: ExportCadence::Max60,
+        };
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            serde_json::json!({ "profileId": PROFILE_H264_MOV, "cadence": "max-60" })
+        );
+        assert!(
+            serde_json::from_value::<ExportSettings>(
+                serde_json::json!({ "profileId": PROFILE_H264_MOV, "cadence": "unbounded" })
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn avfoundation_profile_matrix_honors_cadence_and_playback_intent() {
+        let _native_test = crate::media::NATIVE_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/color-bars.mp4");
+        let output_dir = tempfile::tempdir().unwrap();
+        let clips = [ClipInput {
+            id: "fast".into(),
+            source_start_us: 0,
+            source_end_us: 4_000_000,
+            speed: 4.0,
+        }];
+
+        for profile in AvFoundationProfile::PUBLIC {
+            for cadence in [ExportCadence::Preserve, ExportCadence::Max60] {
+                let settings = ExportSettings {
+                    profile_id: profile.id().into(),
+                    cadence,
+                };
+                let destination = output_dir.path().join(format!(
+                    "{}-{}.{}",
+                    profile.id().replace('.', "-"),
+                    if cadence == ExportCadence::Preserve {
+                        "preserve"
+                    } else {
+                        "max-60"
+                    },
+                    profile.extension()
+                ));
+                let outcome = export_media_with_settings(
+                    &fixture,
+                    &clips,
+                    None,
+                    &destination,
+                    &settings,
+                    profile.id(),
+                    Arc::new(AtomicBool::new(false)),
+                    |_| {},
+                )
+                .unwrap_or_else(|error| panic!("{} {cadence:?}: {error}", profile.id()));
+                assert_eq!(outcome, ExportOutcome::Completed);
+                let (rate, intent) = video_rate_and_playback_intent(&destination);
+                if cadence == ExportCadence::Preserve {
+                    assert!(rate > 100.0, "{} preserve rate was {rate}", profile.id());
+                } else {
+                    assert!(rate <= 60.1, "{} capped rate was {rate}", profile.id());
+                }
+                assert_eq!(intent, profile.is_mov().then_some(1), "{}", profile.id());
+            }
+        }
+
+        let annotation = AnnotationInput {
+            font_family: "Helvetica".into(),
+            font_size_px: 22,
+            color: "#ffffff".into(),
+            bold: true,
+            position: AnnotationPosition::TopLeft,
+            margin_px: 8,
+        };
+        for profile in [
+            AvFoundationProfile::H264Mov,
+            AvFoundationProfile::HevcMov,
+            AvFoundationProfile::ProRes422Mov,
+        ] {
+            let settings = ExportSettings {
+                profile_id: profile.id().into(),
+                cadence: ExportCadence::Max60,
+            };
+            let baseline_path = output_dir.path().join(format!(
+                "{}-max-60.{}",
+                profile.id().replace('.', "-"),
+                profile.extension()
+            ));
+            let annotated_path = output_dir.path().join(format!(
+                "{}-annotated.{}",
+                profile.id().replace('.', "-"),
+                profile.extension()
+            ));
+            export_media_with_settings(
+                &fixture,
+                &clips,
+                Some(&annotation),
+                &annotated_path,
+                &settings,
+                "annotated-matrix",
+                Arc::new(AtomicBool::new(false)),
+                |_| {},
+            )
+            .unwrap_or_else(|error| panic!("annotated {}: {error}", profile.id()));
+            if profile == AvFoundationProfile::ProRes422Mov {
+                let exported = asset::inspect(&annotated_path).unwrap();
+                assert_eq!((exported.width, exported.height), (320, 180));
+                continue;
+            }
+            let baseline = frame_pixels(&baseline_path, 100_000);
+            let annotated = frame_pixels(&annotated_path, 100_000);
+            let (inside, outside, _) =
+                changed_pixels(&baseline, &annotated, |x, y| x < 260 && y < 64);
+            assert!(inside > 40, "{} annotation was not visible", profile.id());
+            assert!(
+                outside < 16,
+                "{} annotation escaped its region",
+                profile.id()
+            );
+        }
     }
 
     #[test]
@@ -853,7 +1286,11 @@ mod tests {
         assert_eq!(outcome, ExportOutcome::Completed);
         let exported = asset::inspect(&cutoff_destination).unwrap();
         assert!(exported.has_audio);
-        assert!((exported.duration_us - 500_000).abs() < 120_000);
+        assert!(
+            (exported.duration_us - 500_000).abs() < 120_000,
+            "unexpected cutoff export duration: {}",
+            exported.duration_us
+        );
 
         let max_speed_destination = audio_output_dir.path().join("silent at maximum speed.mp4");
         let outcome = export_media(

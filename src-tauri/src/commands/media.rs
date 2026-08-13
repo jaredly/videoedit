@@ -9,10 +9,13 @@ use crate::media::{
     annotation, asset,
     error::{CommandError, MediaError},
     executor,
-    export::{ExportOutcome, export_media},
+    export::{
+        ExportOutcome, export_media_with_settings, export_profile_catalog, preview_settings,
+        profile_extension,
+    },
     model::{
-        AnnotationInput, ClipInput, ExportProgress, ExportStarted, MediaDescriptor,
-        PreviewPreparation,
+        AnnotationInput, ClipInput, ExportProfileCatalog, ExportProgress, ExportSettings,
+        ExportStarted, MediaDescriptor, PreviewPreparation,
     },
     paths::{canonical_source, fingerprint, validate_destination},
     registry::AppState,
@@ -23,6 +26,19 @@ use crate::media::{
 pub fn list_annotation_fonts()
 -> Result<Vec<crate::media::model::AnnotationFontOption>, CommandError> {
     annotation::list_fonts().map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn list_export_profiles(
+    media_id: String,
+    state: State<'_, AppState>,
+) -> Result<ExportProfileCatalog, CommandError> {
+    state
+        .registry
+        .lock()
+        .map_err(|_| MediaError::Native("media registry lock was poisoned".into()))?
+        .media(&media_id)?;
+    Ok(export_profile_catalog())
 }
 
 #[tauri::command]
@@ -127,11 +143,12 @@ pub async fn prepare_preview(
             }];
             let progress_app = worker_app.clone();
             let progress_id = worker_id.clone();
-            let result = export_media(
+            let result = export_media_with_settings(
                 &record.path,
                 &clips,
                 None,
                 &destination,
+                &preview_settings(),
                 &worker_id,
                 cancel,
                 move |progress| {
@@ -201,14 +218,24 @@ pub async fn choose_export_path(
     app: AppHandle,
     state: State<'_, AppState>,
     media_id: String,
+    settings: ExportSettings,
 ) -> Result<Option<PathBuf>, CommandError> {
+    let extension = profile_extension(&settings)?;
     let record = state
         .registry
         .lock()
         .map_err(|_| MediaError::Native("media registry lock was poisoned".into()))?
         .media(&media_id)?;
+    let profile_suffix = settings
+        .profile_id
+        .strip_prefix("avfoundation.")
+        .unwrap_or(&settings.profile_id);
+    let cadence_suffix = match settings.cadence {
+        crate::media::model::ExportCadence::Preserve => "preserve",
+        crate::media::model::ExportCadence::Max60 => "max-60",
+    };
     let suggested = format!(
-        "{}-edited.mp4",
+        "{}-{profile_suffix}-{cadence_suffix}.{extension}",
         record
             .path
             .file_stem()
@@ -218,7 +245,7 @@ pub async fn choose_export_path(
     let selected = app
         .dialog()
         .file()
-        .add_filter("MPEG-4 video", &["mp4"])
+        .add_filter("Video", &[extension])
         .set_file_name(suggested)
         .set_title("Export video")
         .blocking_save_file();
@@ -228,12 +255,12 @@ pub async fn choose_export_path(
     let selected = selected
         .into_path()
         .map_err(|error| MediaError::InvalidInput(error.to_string()))?;
-    let destination = validate_destination(&record.path, &selected)?;
+    let destination = validate_destination(&record.path, &selected, extension)?;
     state
         .registry
         .lock()
         .map_err(|_| MediaError::Native("media registry lock was poisoned".into()))?
-        .authorize_export_path(destination.clone());
+        .authorize_export_path(media_id, destination.clone(), settings);
     Ok(Some(destination))
 }
 
@@ -245,14 +272,16 @@ pub async fn start_export(
     clips: Vec<ClipInput>,
     annotation: Option<AnnotationInput>,
     destination: PathBuf,
+    settings: ExportSettings,
 ) -> Result<ExportStarted, CommandError> {
+    let extension = profile_extension(&settings)?;
     let mut registry = state
         .registry
         .lock()
         .map_err(|_| MediaError::Native("media registry lock was poisoned".into()))?;
     let record = registry.media(&media_id)?;
-    let destination = validate_destination(&record.path, &destination)?;
-    if !registry.consume_export_path(&destination) {
+    let destination = validate_destination(&record.path, &destination, extension)?;
+    if !registry.consume_export_path(&media_id, &destination, &settings) {
         return Err(
             MediaError::InvalidInput("choose the export path from the save dialog".into()).into(),
         );
@@ -288,11 +317,12 @@ pub async fn start_export(
         .spawn(move || {
             let progress_app = worker_app.clone();
             let progress_id = worker_id.clone();
-            let result = export_media(
+            let result = export_media_with_settings(
                 &record.path,
                 &clips,
                 annotation.as_ref(),
                 &destination,
+                &settings,
                 &worker_id,
                 cancel.clone(),
                 move |progress| {

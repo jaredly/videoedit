@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -9,7 +9,18 @@ use std::{
 
 use uuid::Uuid;
 
-use super::{error::MediaError, model::MediaDescriptor, paths::SourceFingerprint};
+use super::{
+    error::MediaError,
+    model::{ExportSettings, MediaDescriptor},
+    paths::SourceFingerprint,
+};
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct ExportAuthorization {
+    media_id: String,
+    path: PathBuf,
+    settings: ExportSettings,
+}
 
 #[derive(Clone)]
 pub struct MediaRecord {
@@ -28,7 +39,7 @@ struct ExportRecord {
 #[derive(Default)]
 pub struct Registry {
     media: HashMap<String, MediaRecord>,
-    export_paths: HashSet<PathBuf>,
+    export_paths: HashSet<ExportAuthorization>,
     exports: HashMap<String, ExportRecord>,
     project_saves: HashSet<String>,
 }
@@ -59,12 +70,30 @@ impl Registry {
             .ok_or(MediaError::StaleMedia)
     }
 
-    pub fn authorize_export_path(&mut self, path: PathBuf) {
-        self.export_paths.insert(path);
+    pub fn authorize_export_path(
+        &mut self,
+        media_id: String,
+        path: PathBuf,
+        settings: ExportSettings,
+    ) {
+        self.export_paths.insert(ExportAuthorization {
+            media_id,
+            path,
+            settings,
+        });
     }
 
-    pub fn consume_export_path(&mut self, path: &PathBuf) -> bool {
-        self.export_paths.remove(path)
+    pub fn consume_export_path(
+        &mut self,
+        media_id: &str,
+        path: &Path,
+        settings: &ExportSettings,
+    ) -> bool {
+        self.export_paths.remove(&ExportAuthorization {
+            media_id: media_id.into(),
+            path: path.to_path_buf(),
+            settings: settings.clone(),
+        })
     }
 
     pub fn start_project_save(&mut self, media_id: &str) -> Result<MediaRecord, MediaError> {
@@ -179,5 +208,24 @@ mod tests {
         assert!(registry.start_project_save("media").is_ok());
         registry.finish_project_save("media", None).unwrap();
         assert!(registry.start_project_save("media").is_ok());
+    }
+
+    #[test]
+    fn export_authorizations_are_media_and_settings_bound_and_one_shot() {
+        let mut registry = Registry::default();
+        let path = PathBuf::from("/tmp/output.mov");
+        let settings = ExportSettings {
+            profile_id: "avfoundation.h264-mov".into(),
+            cadence: crate::media::model::ExportCadence::Max60,
+        };
+        registry.authorize_export_path("media".into(), path.clone(), settings.clone());
+        let changed = ExportSettings {
+            cadence: crate::media::model::ExportCadence::Preserve,
+            ..settings.clone()
+        };
+        assert!(!registry.consume_export_path("other", &path, &settings));
+        assert!(!registry.consume_export_path("media", &path, &changed));
+        assert!(registry.consume_export_path("media", &path, &settings));
+        assert!(!registry.consume_export_path("media", &path, &settings));
     }
 }

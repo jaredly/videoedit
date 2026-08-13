@@ -61,12 +61,37 @@ export type LoadedProject = {
   annotation: AnnotationSettings | null;
 };
 
-export type ExportStatus = "idle" | "exporting" | "cancelled" | "failed" | "completed";
+export type ExportCadence = "preserve" | "max-60";
+
+export type ExportSettings = {
+  profileId: string;
+  cadence: ExportCadence;
+};
+
+export type ExportProfile = {
+  id: string;
+  backendId: string;
+  label: string;
+  extension: string;
+  containerLabel: string;
+  videoLabel: string;
+  audioLabel: string;
+  supportsPlaybackIntent: boolean;
+  supportedCadences: ExportCadence[];
+};
+
+export type ExportProfileCatalog = {
+  profiles: ExportProfile[];
+  recommendedSettings: ExportSettings;
+};
+
+export type ExportStatus = "exporting" | "cancelled" | "failed" | "completed";
+export type ExportPhase = "closed" | "loading" | "configure" | "choosing-destination" | ExportStatus;
 
 export type ExportProgress = {
   exportId: string;
   progress: number;
-  status: Exclude<ExportStatus, "idle">;
+  status: ExportStatus;
   destination?: string;
   error?: string;
 };

@@ -586,6 +586,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn enumerated_fonts_resolve_with_their_reported_traits() {
+        let _native_test = crate::media::NATIVE_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let fonts = list_fonts().unwrap();
         assert!(!fonts.is_empty());
         let regular = &fonts[0];

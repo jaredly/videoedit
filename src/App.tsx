@@ -37,6 +37,8 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
   const [annotationFontError, setAnnotationFontError] = useState<string | null>(null);
   const speedDialogTrigger = useRef<HTMLButtonElement | null>(null);
   const annotationDialogTrigger = useRef<HTMLButtonElement | null>(null);
+  const exportDialogTrigger = useRef<HTMLButtonElement | null>(null);
+  const exportModalOpen = exporting.phase !== "closed";
   const selected = editor.state ? selectedClip(editor.state) : null;
   const speedDialogClip = editor.state?.clips.find((clip) => clip.id === speedDialogClipId) ?? null;
   const mappedPlayhead = editor.state ? outputToSource(editor.state.clips, playback.playheadUs) : null;
@@ -121,7 +123,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
   }, []);
 
   const openAnnotationDialog = useCallback((trigger: HTMLButtonElement) => {
-    if (!session.media || session.error || speedDialogClipId || exporting.status !== "idle") return;
+    if (!session.media || session.error || speedDialogClipId || exportModalOpen) return;
     annotationDialogTrigger.current = trigger;
     setAnnotationDialogOpen(true);
     if (annotationFonts) return;
@@ -135,7 +137,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
         `System fonts could not be loaded. Using fallback choices. ${error instanceof Error ? error.message : String(error)}`,
       );
     });
-  }, [annotationFonts, client, exporting.status, session.error, session.media, speedDialogClipId]);
+  }, [annotationFonts, client, exportModalOpen, session.error, session.media, speedDialogClipId]);
 
   const applyAnnotation = useCallback((settings: AnnotationSettings) => {
     editor.setAnnotation(settings);
@@ -149,7 +151,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (speedDialogClipId || annotationDialogOpen) return;
+      if (speedDialogClipId || annotationDialogOpen || exportModalOpen) return;
       const target = event.target;
       if (target instanceof Element && target.matches("input, textarea, select, [contenteditable='true']")) return;
       if (event.metaKey && event.key.toLowerCase() === "s") {
@@ -171,7 +173,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [annotationDialogOpen, editor, playback, saveProject, speedDialogClipId, split]);
+  }, [annotationDialogOpen, editor, exportModalOpen, playback, saveProject, speedDialogClipId, split]);
 
   useEffect(() => {
     if (speedDialogClipId && !speedDialogClip) dismissSpeedDialog();
@@ -179,7 +181,16 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
 
   useEffect(() => {
     setTimelineZoom(MIN_TIMELINE_ZOOM);
+    if (exportModalOpen) exporting.dismiss();
+    // A media replacement invalidates any configured export snapshot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.media?.mediaId]);
+
+  const dismissExport = useCallback(() => {
+    const trigger = exportDialogTrigger.current;
+    exporting.dismiss();
+    window.setTimeout(() => { if (trigger?.isConnected) trigger.focus(); }, 0);
+  }, [exporting]);
 
   const sourceSummary = useMemo(() => {
     if (!session.media) return null;
@@ -200,7 +211,7 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
         canAnnotate={Boolean(
           session.media &&
           !session.error &&
-          exporting.status === "idle" &&
+          !exportModalOpen &&
           !speedDialogClipId
         )}
         hasAnnotation={Boolean(editor.state?.annotation)}
@@ -208,19 +219,21 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
           session.media &&
           !session.error &&
           editor.state?.clips.length &&
-          exporting.status !== "exporting" &&
+          !exportModalOpen &&
           !annotationDialogOpen &&
           !speedDialogClipId
         )}
+        locked={exportModalOpen}
         onOpenVideo={() => void openVideo()}
         onOpenProject={() => void openProject()}
         onSave={() => void saveProject()}
         onAnnotation={openAnnotationDialog}
         onUndo={editor.undo}
         onRedo={editor.redo}
-        onExport={() => {
+        onExport={(trigger) => {
           if (session.media && editor.state) {
-            void exporting.start(session.media.mediaId, editor.state.clips, editor.state.annotation);
+            exportDialogTrigger.current = trigger;
+            exporting.open(session.media.mediaId, editor.state.clips, editor.state.annotation);
           }
         }}
       />
@@ -282,13 +295,22 @@ export default function App({ client = defaultMediaClient }: { client?: MediaCli
       )}
 
       <ExportDialog
-        status={exporting.status}
+        phase={exporting.phase}
+        profiles={exporting.profiles}
+        settings={exporting.settings}
+        selectedProfile={exporting.selectedProfile}
         progress={exporting.progress}
         timeRemaining={exporting.timeRemaining}
         error={exporting.error}
+        canCancel={exporting.canCancel}
+        onProfileChange={exporting.selectProfile}
+        onCadenceChange={exporting.selectCadence}
+        onSubmit={() => void exporting.submit()}
+        onRetryProfiles={exporting.retryProfiles}
         onCancel={() => void exporting.cancel()}
         onReveal={() => void exporting.reveal()}
-        onDismiss={exporting.dismiss}
+        onExportAnother={exporting.exportAnother}
+        onDismiss={dismissExport}
       />
       {speedDialogClip && (
         <ClipSpeedDialog

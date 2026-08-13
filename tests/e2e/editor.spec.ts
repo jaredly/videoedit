@@ -264,7 +264,7 @@ test("saves edits and reloads the in-memory demo project", async ({ page }) => {
   );
 });
 
-test("accepts 32x clips and applies the audio cutoff", async ({ page }) => {
+test("accepts 128x clips and applies the audio cutoff", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 760 });
   await page.goto("/?demo=1");
   await page.getByRole("button", { name: "Open video" }).click();
@@ -274,10 +274,10 @@ test("accepts 32x clips and applies the audio cutoff", async ({ page }) => {
   const speedInput = page.getByRole("spinbutton", { name: "Speed multiplier" });
   await speedInput.fill("128");
   await speedInput.press("Enter");
-  await expect(page.getByLabel("Clip 1, 32x")).toBeVisible();
+  await expect(page.getByLabel("Clip 1, 128x")).toBeVisible();
   await expect(video).toHaveJSProperty("muted", true);
 
-  await page.getByLabel("Clip 1, 32x").click({ button: "right" });
+  await page.getByLabel("Clip 1, 128x").click({ button: "right" });
   await page.getByRole("spinbutton", { name: "Speed multiplier" }).fill("8");
   await page.getByRole("button", { name: "Apply" }).click();
   await expect(page.getByLabel("Clip 1, 8x")).toBeVisible();
@@ -297,7 +297,21 @@ test("shows export progress and completion at normal size", async ({ page }) => 
   });
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Export" }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
+  const exportDialog = page.getByRole("dialog", { name: "Export video" });
+  await expect(exportDialog).toBeVisible();
+  await expect(page.getByLabel("Format")).toHaveValue("avfoundation.h264-mov");
+  await expect(page.getByRole("button", { name: "Max 60 fps" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".app-shell")).toHaveScreenshot("export-config-normal.png", {
+    animations: "disabled",
+  });
+  await page.setViewportSize({ width: 900, height: 620 });
+  await expect(page.locator(".app-shell")).toHaveScreenshot("export-config-minimum.png", {
+    animations: "disabled",
+  });
+  await page.setViewportSize({ width: 1180, height: 760 });
+  await page.getByLabel("Format").selectOption("avfoundation.hevc-mp4");
+  await expect(exportDialog).toContainText(".mp4");
+  await page.getByRole("button", { name: "Export..." }).click();
   await expect(page.getByText("Estimating time remaining...")).toBeVisible();
   await expect(page.getByText(/^About \d+ seconds remaining$/)).toBeVisible();
   await expect(page.locator(".app-shell")).toHaveScreenshot("export-progress-normal.png", {
@@ -314,6 +328,8 @@ test("shows export progress and completion at normal size", async ({ page }) => 
   await expect(page.locator(".app-shell")).toHaveScreenshot("export-complete.png", {
     animations: "disabled",
   });
+  await page.getByRole("button", { name: "Export another" }).click();
+  await expect(page.getByLabel("Format")).toHaveValue("avfoundation.hevc-mp4");
 });
 
 test("configures, previews, and reloads a video annotation", async ({ page }) => {

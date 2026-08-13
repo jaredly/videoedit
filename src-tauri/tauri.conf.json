@@ -36,7 +36,7 @@
     "category": "Video",
     "shortDescription": "A focused video editor",
     "macOS": {
-      "minimumSystemVersion": "13.0"
+      "minimumSystemVersion": "15.0"
     }
   }
 }

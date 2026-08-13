@@ -49,17 +49,21 @@ pub fn fingerprint(path: &Path) -> Result<SourceFingerprint, MediaError> {
     })
 }
 
-pub fn validate_destination(source: &Path, destination: &Path) -> Result<PathBuf, MediaError> {
+pub fn validate_destination(
+    source: &Path,
+    destination: &Path,
+    expected_extension: &str,
+) -> Result<PathBuf, MediaError> {
     if destination
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
         .as_deref()
-        != Some("mp4")
+        != Some(&expected_extension.to_ascii_lowercase())
     {
-        return Err(MediaError::InvalidInput(
-            "export destination must end in .mp4".into(),
-        ));
+        return Err(MediaError::InvalidInput(format!(
+            "export destination must end in .{expected_extension}"
+        )));
     }
     let parent = destination.parent().ok_or_else(|| {
         MediaError::InvalidInput("export destination has no parent directory".into())
@@ -89,7 +93,11 @@ pub fn temporary_destination(destination: &Path, id: &str) -> Result<PathBuf, Me
         .file_stem()
         .map(|value| value.to_string_lossy())
         .unwrap_or_else(|| "export".into());
-    Ok(parent.join(format!(".{file_name}.videoedit-{id}.mp4")))
+    let extension = destination
+        .extension()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| MediaError::InvalidInput("export destination has no extension".into()))?;
+    Ok(parent.join(format!(".{file_name}.videoedit-{id}.{extension}")))
 }
 
 #[cfg(test)]
@@ -102,20 +110,29 @@ mod tests {
         let source = directory.path().join("source.mp4");
         fs::write(&source, b"fixture").unwrap();
         let source = canonical_source(&source).unwrap();
-        assert!(validate_destination(&source, &source).is_err());
+        assert!(validate_destination(&source, &source, "mp4").is_err());
         assert_eq!(
-            validate_destination(&source, &directory.path().join("new video.mp4")).unwrap(),
+            validate_destination(&source, &directory.path().join("new video.mp4"), "mp4").unwrap(),
             fs::canonicalize(directory.path())
                 .unwrap()
                 .join("new video.mp4")
         );
         assert_eq!(
-            validate_destination(&source, &directory.path().join("r\u{e9}sultat final.mp4"))
-                .unwrap(),
+            validate_destination(
+                &source,
+                &directory.path().join("r\u{e9}sultat final.mp4"),
+                "mp4"
+            )
+            .unwrap(),
             fs::canonicalize(directory.path())
                 .unwrap()
                 .join("r\u{e9}sultat final.mp4")
         );
-        assert!(validate_destination(&source, &directory.path().join("video.mov")).is_err());
+        assert!(validate_destination(&source, &directory.path().join("video.mov"), "mp4").is_err());
+        assert!(validate_destination(&source, &directory.path().join("video.MOV"), "mov").is_ok());
+        assert_eq!(
+            temporary_destination(&directory.path().join("video.mov"), "job").unwrap(),
+            directory.path().join(".video.videoedit-job.mov")
+        );
     }
 }

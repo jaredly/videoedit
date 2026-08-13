@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import type { ExportProgress, LoadedProject, MediaDescriptor, ProjectInfo } from "./domain/types";
+import type { ExportProfileCatalog, ExportProgress, LoadedProject, MediaDescriptor, ProjectInfo } from "./domain/types";
 import type { MediaClient } from "./media/client";
 
 const media: MediaDescriptor = {
@@ -29,6 +29,21 @@ const loadedProject: LoadedProject = {
   annotation: null,
 };
 
+const exportCatalog: ExportProfileCatalog = {
+  profiles: [{
+    id: "avfoundation.h264-mov",
+    backendId: "avfoundation",
+    label: "H.264 - QuickTime",
+    extension: "mov",
+    containerLabel: "QuickTime MOV",
+    videoLabel: "H.264",
+    audioLabel: "AAC",
+    supportsPlaybackIntent: true,
+    supportedCadences: ["preserve", "max-60"],
+  }],
+  recommendedSettings: { profileId: "avfoundation.h264-mov", cadence: "max-60" },
+};
+
 function mockClient(): MediaClient & { emitExport: (event: ExportProgress) => void } {
   let exportListener = (_event: ExportProgress) => undefined;
   return {
@@ -39,7 +54,8 @@ function mockClient(): MediaClient & { emitExport: (event: ExportProgress) => vo
       { family: "Helvetica", supportsBold: true },
     ]),
     preparePreview: vi.fn().mockResolvedValue({ exportId: null, previewPath: "/tmp/proxy.mp4" }),
-    chooseExportPath: vi.fn().mockResolvedValue("/tmp/field-recording-edited.mp4"),
+    listExportProfiles: vi.fn().mockResolvedValue(exportCatalog),
+    chooseExportPath: vi.fn().mockResolvedValue("/tmp/field-recording-edited.mov"),
     startExport: vi.fn().mockResolvedValue({ exportId: "export-1" }),
     cancelExport: vi.fn().mockResolvedValue(undefined),
     notifyExportComplete: vi.fn().mockResolvedValue(undefined),
@@ -342,11 +358,13 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "Edit annotation" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Export..." }));
     await waitFor(() => expect(client.startExport).toHaveBeenCalledWith(
       "media-1",
       [expect.objectContaining({ speed: 1 })],
       expectedAnnotation,
-      "/tmp/field-recording-edited.mp4",
+      "/tmp/field-recording-edited.mov",
+      { profileId: "avfoundation.h264-mov", cadence: "max-60" },
     ));
   });
 
@@ -360,9 +378,10 @@ describe("App", () => {
     await screen.findByText("1920 x 1080 | Audio");
     fireEvent.click(screen.getByRole("button", { name: "Export" }));
     await screen.findByRole("dialog");
+    fireEvent.click(await screen.findByRole("button", { name: "Export..." }));
+    await waitFor(() => expect(client.startExport).toHaveBeenCalled());
     expect(screen.getByLabelText("Export progress")).toHaveAttribute("value", "0");
     expect(screen.getByText("Estimating time remaining...")).toBeInTheDocument();
-    await waitFor(() => expect(client.startExport).toHaveBeenCalled());
     act(() => client.emitExport({ exportId: "export-1", progress: 0.1, status: "exporting" }));
     now = 2_000;
     act(() => client.emitExport({ exportId: "export-1", progress: 0.3, status: "exporting" }));

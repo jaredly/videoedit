@@ -152,6 +152,6 @@ mod tests {
         for speed in [f64::NAN, f64::INFINITY, 0.99, 128.01, 1.234] {
             assert!(validate_clips(&[clip("a", 0, 20_000, speed)], 1_000_000).is_err());
         }
-        assert_eq!(clip_output_duration_us(10_000, 128.0).unwrap(), 313);
+        assert_eq!(clip_output_duration_us(10_000, 128.0).unwrap(), 78);
     }
 }

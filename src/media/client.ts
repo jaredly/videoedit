@@ -6,6 +6,8 @@ import type {
   AnnotationSettings,
   Clip,
   ExportProgress,
+  ExportProfileCatalog,
+  ExportSettings,
   LoadedProject,
   MediaDescriptor,
   ProjectInfo,
@@ -30,12 +32,14 @@ export interface MediaClient {
   ): Promise<ProjectInfo | null>;
   listAnnotationFonts(): Promise<AnnotationFontOption[]>;
   preparePreview(mediaId: string): Promise<PreviewPreparation>;
-  chooseExportPath(mediaId: string): Promise<string | null>;
+  listExportProfiles(mediaId: string): Promise<ExportProfileCatalog>;
+  chooseExportPath(mediaId: string, settings: ExportSettings): Promise<string | null>;
   startExport(
     mediaId: string,
     clips: Clip[],
     annotation: AnnotationSettings | null,
     destination: string,
+    settings: ExportSettings,
   ): Promise<ExportStarted>;
   cancelExport(exportId: string): Promise<void>;
   notifyExportComplete(destination: string): Promise<void>;
@@ -83,13 +87,17 @@ export const nativeMediaClient: MediaClient = {
     requireTauri();
     return invoke<PreviewPreparation>("prepare_preview", { mediaId });
   },
-  async chooseExportPath(mediaId) {
+  async listExportProfiles(mediaId) {
     requireTauri();
-    return invoke<string | null>("choose_export_path", { mediaId });
+    return invoke<ExportProfileCatalog>("list_export_profiles", { mediaId });
   },
-  async startExport(mediaId, clips, annotation, destination) {
+  async chooseExportPath(mediaId, settings) {
     requireTauri();
-    return invoke<ExportStarted>("start_export", { mediaId, clips, annotation, destination });
+    return invoke<string | null>("choose_export_path", { mediaId, settings });
+  },
+  async startExport(mediaId, clips, annotation, destination, settings) {
+    requireTauri();
+    return invoke<ExportStarted>("start_export", { mediaId, clips, annotation, destination, settings });
   },
   async cancelExport(exportId) {
     requireTauri();
@@ -119,6 +127,26 @@ export const nativeMediaClient: MediaClient = {
 export function mediaClientForEnvironment(): MediaClient {
   if (isTauri() || !new URLSearchParams(window.location.search).has("demo")) return nativeMediaClient;
   const exportListeners = new Set<(event: ExportProgress) => void>();
+  const profiles: ExportProfileCatalog = {
+    profiles: [
+      ["avfoundation.h264-mp4", "H.264 - MP4", "mp4", "MP4", "H.264", "AAC", false],
+      ["avfoundation.h264-mov", "H.264 - QuickTime", "mov", "QuickTime MOV", "H.264", "AAC", true],
+      ["avfoundation.hevc-mp4", "HEVC - MP4", "mp4", "MP4", "HEVC", "AAC", false],
+      ["avfoundation.hevc-mov", "HEVC - QuickTime", "mov", "QuickTime MOV", "HEVC", "AAC", true],
+      ["avfoundation.prores422-mov", "Apple ProRes 422 - QuickTime", "mov", "QuickTime MOV", "Apple ProRes 422", "Linear PCM", true],
+    ].map(([id, label, extension, containerLabel, videoLabel, audioLabel, supportsPlaybackIntent]) => ({
+      id: id as string,
+      backendId: "avfoundation",
+      label: label as string,
+      extension: extension as string,
+      containerLabel: containerLabel as string,
+      videoLabel: videoLabel as string,
+      audioLabel: audioLabel as string,
+      supportsPlaybackIntent: supportsPlaybackIntent as boolean,
+      supportedCadences: ["preserve", "max-60"],
+    })),
+    recommendedSettings: { profileId: "avfoundation.h264-mov", cadence: "max-60" },
+  };
   let mediaSequence = 0;
   let savedProject: {
     project: ProjectInfo;
@@ -162,10 +190,14 @@ export function mediaClientForEnvironment(): MediaClient {
     async preparePreview() {
       return { exportId: null, previewPath: "/src-tauri/tests/fixtures/color-bars.mp4?proxy=1" };
     },
-    async chooseExportPath() {
-      return "/tmp/color-bars-edited.mp4";
+    async listExportProfiles() {
+      return profiles;
     },
-    async startExport() {
+    async chooseExportPath(_mediaId, settings) {
+      const profile = profiles.profiles.find(({ id }) => id === settings.profileId)!;
+      return `/tmp/color-bars-edited.${profile.extension}`;
+    },
+    async startExport(_mediaId, _clips, _annotation, destination) {
       const exportId = "demo-export";
       for (const { progress, delayMs } of [
         { progress: 0.18, delayMs: 200 },
@@ -179,7 +211,7 @@ export function mediaClientForEnvironment(): MediaClient {
             exportId,
             progress,
             status: completed ? "completed" : "exporting",
-            destination: completed ? "/tmp/color-bars-edited.mp4" : undefined,
+            destination: completed ? destination : undefined,
           }));
         }, delayMs);
       }
